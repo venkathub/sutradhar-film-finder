@@ -5,9 +5,23 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_ROOT / "data"
 RAW_WIKIDATA_DIR = DATA_DIR / "raw" / "wikidata"
+RAW_WIKIPEDIA_DIR = DATA_DIR / "raw" / "wikipedia"
+RAW_IMDB_DIR = DATA_DIR / "raw" / "imdb"
 SEED_DIR = DATA_DIR / "seed"
 
 WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
+WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
+
+# IMDb's official non-commercial files (personal use only; no plots).
+IMDB_BASE_URL = "https://datasets.imdbws.com/"
+IMDB_FILES = [
+    "title.ratings.tsv.gz",
+    "title.crew.tsv.gz",
+    "title.basics.tsv.gz",
+    "name.basics.tsv.gz",
+    "title.akas.tsv.gz",
+    "title.principals.tsv.gz",
+]
 
 # Wikimedia asks automated clients to identify themselves. Deliberately generic:
 # no personal contact details are sent.
