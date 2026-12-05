@@ -1,5 +1,5 @@
 [project]
-name = "moolam"
+name = "sutradhar"
 version = "0.1.0"
 description = "Indian movie dataset (plots, cast, remake links) and a lookup-based Q&A assistant. Personal learning project."
 readme = "README.md"
@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
-moolam-seed = "moolam.seed:main"
+sutradhar-seed = "sutradhar.seed:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
@@ -21,7 +21,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/moolam"]
+packages = ["src/sutradhar"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

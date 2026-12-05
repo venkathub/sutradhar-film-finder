@@ -24,8 +24,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from moolam import config
-from moolam.wikidata import run_query, values_clause
+from sutradhar import config
+from sutradhar.wikidata import run_query, values_clause
 
 log = logging.getLogger(__name__)
 

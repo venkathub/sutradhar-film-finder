@@ -11,7 +11,7 @@ WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
 
 # Wikimedia asks automated clients to identify themselves. Deliberately generic:
 # no personal contact details are sent.
-USER_AGENT = "moolam-dataset-builder/0.1 (personal learning project)"
+USER_AGENT = "sutradhar-dataset-builder/0.1 (personal learning project)"
 
 # Countries of origin that count as "Indian". The two historic entities cover
 # films released before 1950 that Wikidata does not tag with modern India.

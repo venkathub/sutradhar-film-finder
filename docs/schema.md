@@ -10,7 +10,7 @@
 | Sources | Wikidata (CC0), English Wikipedia (CC BY-SA 4.0), IMDb non-commercial TSV files (personal use only) |
 | Use | Personal learning project, not for redistribution with IMDb data |
 
-The exact inclusion rule lives in `moolam.seed.is_indian_film`.
+The exact inclusion rule lives in `sutradhar.seed.is_indian_film`.
 
 ## Identity
 

@@ -1,4 +1,4 @@
-from moolam import seed
+from sutradhar import seed
 
 FILM_CLASSES = {"Q11424", "Q24862"}
 

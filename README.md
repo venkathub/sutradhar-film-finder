@@ -1,10 +1,8 @@
-# moolam
+# Sutradhar (v2)
 
 Indian movie dataset (plots, cast, crew, remake links) built from Wikidata,
 English Wikipedia and IMDb's non-commercial files, plus a lookup-based Q&A
 assistant that can also find a film's original. Personal learning project.
-
-*Moolam*: origin, source.
 
 ## Phases
 
@@ -26,8 +24,8 @@ Requires [uv](https://docs.astral.sh/uv/); Python 3.12 is installed by it.
 ```bash
 uv sync
 uv run pytest
-uv run moolam-seed            # builds data/seed/<today>/
-uv run moolam-seed --run 2026-12-05   # re-use that run's cached raw data
+uv run sutradhar-seed            # builds data/seed/<today>/
+uv run sutradhar-seed --run 2026-12-05   # re-use that run's cached raw data
 ```
 
 Raw query responses are cached under `data/raw/wikidata/<run>/`; a run that is

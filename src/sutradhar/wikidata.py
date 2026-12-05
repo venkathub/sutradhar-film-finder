@@ -14,7 +14,7 @@ from pathlib import Path
 
 import requests
 
-from moolam.config import USER_AGENT, WIKIDATA_SPARQL_URL
+from sutradhar.config import USER_AGENT, WIKIDATA_SPARQL_URL
 
 log = logging.getLogger(__name__)
 
