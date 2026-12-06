@@ -152,3 +152,10 @@ def test_dubbed_titles():
     assert found("''Oh My Friend'' (2011) was dubbed in Tamil as ''Sridhar''.", own=("Another Film",)) == []
     assert found("''Moondram Pirai'' was dubbed into Telugu under the title ''Vasantha Kokila''.",
                  own=("Moondram Pirai",)) == [("Telugu", "Vasantha Kokila")]
+
+
+def test_character_ends_at_an_unclosed_link_or_stray_braces():
+    cast = parse.parse_cast("*[[Napoleon (actor)|Napoleon]] as Nallama [[List of Nayakars|\n"
+                            "* Harshad as Dhanraj, a sidekick}}Members of a choir appear in the song.")
+    assert [(member.name, member.character) for member in cast] == [
+        ("Napoleon", "Nallama"), ("Harshad", "Dhanraj, a sidekick")]

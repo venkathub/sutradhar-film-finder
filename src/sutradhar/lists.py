@@ -529,8 +529,14 @@ def resolve(run_id: str) -> dict:
     log.info("lists: %d linked items, %d need a type lookup", len(linked_qids), len(unknown))
     types = seed.collect(_fetch_grouped(unknown, ["types"], "list", cache_dir, TYPE_BATCH_SIZE)["types"])
 
+    # Wikidata types a few "List of ..." pages as films; a list page is never a film.
+    list_page_qids = {page["qid"] for pages, _ in list_links.values() for title, page in pages.items()
+                      if page["qid"] and seed.NOT_A_FILM_PAGE.search(title)}
+
     def is_film(qid: str | None) -> bool:
-        return bool(qid) and (qid in seed_qids or bool(types.get(qid, known_types.get(qid, set())) & film_classes))
+        if not qid or qid in list_page_qids:
+            return False
+        return qid in seed_qids or bool(types.get(qid, known_types.get(qid, set())) & film_classes)
 
     # 2. Entries written on each list page.
     wikitext = {page["title"]: page["wikitext"] for batch_file in sorted(raw_dir.glob("pages_*.json.gz"))

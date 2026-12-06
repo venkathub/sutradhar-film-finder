@@ -61,8 +61,8 @@ film from a vague plot description.
 ### Phase 2L: list reconciliation
 
 - 824 Indian list pages found from the root list (1 root, 731 one link away, 88 two, 4 three). 35 are linked but not written yet on Wikipedia and 11 are pure index pages, so 778 hold film entries.
-- Films on those lists that the dataset holds: 25,995, of which 25,032 were already in the seed. **Added: 963** (907 linked from a list, 56 found by title, see below), all with an English article, now downloaded. Almost all have no country, language or year on Wikidata, which is why the country-based seed missed them; only 52 have a year and 640 an IMDb ID there. Each carries `listed_on`, the lists that name it.
-- Dataset is now 34,463 films (33,500 seed + 963); 27,533 have their own downloaded article.
+- Films on those lists that the dataset holds: 25,993, of which 25,032 were already in the seed. **Added: 961** (905 linked from a list, 56 found by title, see below; two "List of ..." pages that Wikidata types as films are not counted), all with an English article, now downloaded. Almost all have no country, language or year on Wikidata, which is why the country-based seed missed them; only 52 have a year and 640 an IMDb ID there. Each carries `listed_on`, the lists that name it.
+- Dataset is now 34,461 films (33,500 seed + 961); 27,531 have their own downloaded article.
 - 428 foreign films are linked from the lists (225 Pakistani, 126 American, 44 Bangladeshi among them); 391 have a row of their own on a list, the rest are mentions such as a remake source. They are kept as light records in `foreign_films_from_lists.parquet` (title, year, country, language, IMDb ID, article title, the lists naming them), not as Indian films. 90 have no year on Wikidata.
 - Ten lists mix countries (at least five foreign films making up a fifth or more of the films they link to): "List of Urdu films", "List of Sindhi-language films", "List of Punjabi films before 2000", "List of Punjabi films of the 2000s", "List of highest-grossing Bengali films", "List of highest-grossing animated films in India" and the box office number-one lists for 2022 to 2025. Their 1,378 title-only rows carry `list_mixes_countries = true`, since such a row has no country of its own and may not be an Indian film. Which of them are Indian has not been checked row by row.
 - **Title-only entries** (a film named on a list with no article of its own): 22,615 rows, 21,030 distinct by title and language (14,780 plain text, 7,486 red links, 349 linking to another page such as the director). Stored in `list_only_entries.parquet` with list language, list year, how the title was found and, for 2,072 rows, a `possible_article`.
@@ -76,7 +76,7 @@ Cross-check against the source lists (2026-12-05):
 - Rows: the first extractor (first italic text per table row) missed about 4,000 entries on lists that do not italicise titles or are not tables. The extractor now also reads the table's Title/Film/Movie-name column, bold-italic titles, tables with a shared year cell, and bulleted or numbered items. An independent count of table rows on film lists gives 50,619 rows, 50,365 captured (99.5%).
 - Still not captured: 1,737 rows or items. Most are not films (year headings, per-year count tables, people on "film families" lists, series names). Known real misses: about 28 rows on "List of Bodo-language films" whose year cell is absent, and a handful of rows per list on a few year lists.
 - Extraction was verified by counts and by reading samples of each capture path, not by checking every row by hand.
-- For checking by hand: `data/seed/<run>/list_verification.csv` (55,960 rows over 777 list pages: list URL, title as shown, status, matched record, article URL, `article_downloaded`) and `list_verification_summary.csv` (counts per list page). Statuses are explained in the README.
+- For checking by hand: `data/seed/<run>/list_verification.csv` (55,942 rows over 777 list pages: list URL, title as shown, status, matched record, article URL, `article_downloaded`) and `list_verification_summary.csv` (counts per list page). Statuses are explained in the README.
 
 Article check for entries without a usable link (2026-12-06):
 
@@ -85,14 +85,14 @@ Article check for entries without a usable link (2026-12-06):
 - **631 entries were tied to an article this way** (561 to seed films, 70 to added films); 56 films were new to the dataset. A sample of 100 accepted matches was read and none looked wrong; this is a sample, not a full check.
 - 2,072 further rows have a film article of the same name that was not accepted, kept as `possible_article`. A breakdown before the category evidence was added showed about two thirds were a different film (another year or language); the rest lack evidence either way.
 - The remaining title-only rows have no English Wikipedia article under any of those names. Articles under a different spelling are not found by this method.
-- All 25,995 dataset films named on the lists have their article downloaded (`article_downloaded = yes` on 32,933 rows of the verification file).
+- All 25,993 dataset films named on the lists have their article downloaded (`article_downloaded = yes` on 32,914 rows of the verification file).
 
 ### Phase 3: parsing and merging (done, 2026-12-06)
 
 Completion check (2026-12-06), after the first build: every table was tested for unique keys, credits pointing at missing films or people, self-links, leftover wiki markup and missing titles. It found and fixed:
 
-- Two list pages ("List of Indian films of 2027", "List of Indonesian films of 2022") that Wikidata types as films; removed, so the dataset is 34,461 films. The Phase 2L files still count them.
-- 884 character names ending in a broken footnote template, and two lead texts holding a raw infobox; 4 character names still hold a stray bracket.
+- Two list pages ("List of Indian films of 2027", "List of Indonesian films of 2022") that Wikidata types as films; removed in the list step, so the dataset is 34,461 films.
+- 884 character names ending in a broken footnote template, and two lead texts holding a raw infobox. No plot, lead, name or character text holds wiki markup now.
 - 1,641 films with no title; all now have one.
 - Wikidata "unknown value" cast entries stored as people; removed.
 - A credit joined to one of two IMDb people of the same name; no longer joined.
@@ -152,7 +152,7 @@ Limits:
 - 37 credits have an ID but no name (people with no label on Wikidata in any language, or absent from IMDb's name file).
 - 35 pairs of films each name the other as their source; most are a "was remade as" sentence read from both articles. For Phase 4's cycle check.
 - Dubbed titles written without quotes or italics are not read, and Hindi dubs released only on television or YouTube are often not in the article at all.
-- Checked by counts, unit tests (52) and reading samples, not row by row. Known weak spots from parsing remain: de-duplication of title-only films is by exact title, so spelling variants of one film stay separate; a film on a decade list with no year and on a year list counts twice.
+- Checked by counts, unit tests (53) and reading samples, not row by row. Known weak spots from parsing remain: de-duplication of title-only films is by exact title, so spelling variants of one film stay separate; a film on a decade list with no year and on a year list counts twice.
 
 ## Risks
 

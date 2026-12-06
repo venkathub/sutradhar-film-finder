@@ -172,7 +172,9 @@ def parse_cast(section_body: str) -> list[CastMember]:
         if (not name or len(name) > MAX_NAME_LENGTH or name.endswith(":") or NOT_A_PERSON.match(name)
                 or LEFTOVER_MARKUP.search(name)):
             continue
-        character = wt.plain_text(parts[1]).strip(" ,;:.") if len(parts) > 1 else ""
+        character = wt.plain_text(parts[1]) if len(parts) > 1 else ""
+        # A link left open at the line's end, or braces closing a column layout: the role ends there.
+        character = re.split(r"\[\[|\]\]|\{\{|\}\}", character)[0].strip(" ,;:.")
         roles_open = not character or bool(ROLE_CONTINUES.search(character))
         if character and roles_open:
             character = ""                                    # "a triple role as": the roles follow
