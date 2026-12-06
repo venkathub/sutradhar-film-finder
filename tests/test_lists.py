@@ -149,3 +149,10 @@ def test_article_evidence():
                 "[[Category:Indian drama films]] [[Category:Films shot in Mysore|X]]")
     assert lists.article_evidence(wikitext) == ({2024}, {"Kannada"})
     assert lists.article_evidence("no categories") == (set(), set())
+
+
+def test_is_mixed_list():
+    assert lists.is_mixed_list(177, 42)          # mostly Pakistani films
+    assert lists.is_mixed_list(9, 32)            # a fifth are foreign
+    assert not lists.is_mixed_list(1, 3)         # one stray foreign film proves nothing
+    assert not lists.is_mixed_list(5, 135)       # a few among many

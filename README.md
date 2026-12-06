@@ -57,7 +57,11 @@ Phase 2L also writes two files for checking the dataset by hand against Wikipedi
 | `title_only_unlinked` | Named on the list as plain text; no article |
 | `title_only_red_link` | Linked to an article that does not exist |
 | `title_only_links_to_other_page` | The link leads to something else, such as the director |
-| `foreign_film_not_added` | A non-Indian film mentioned on the list |
+| `foreign_film_light_record` | A non-Indian film with a row on the list; kept in `foreign_films_from_lists.parquet`, not as an Indian film |
+
+`list_mixes_countries = yes` marks rows on a list where at least a fifth of the linked
+films are foreign (for example "List of Urdu films", which is mostly Pakistani). Title-only
+rows on those lists may not be Indian films.
 
 Every download is stored untouched under `data/raw/<source>/<run>/` and is
 resumable: re-running a command skips what is already on disk. `data/` is not committed.

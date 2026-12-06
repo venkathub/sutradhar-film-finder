@@ -88,6 +88,10 @@ YEAR_TOLERANCE = 1          # release year and production year often differ by o
 # What a film's own article says about it, read from its categories.
 ARTICLE_YEAR = re.compile(r"\[\[Category:\s*(1[89]\d\d|20[0-3]\d) films\s*[\]|]")
 ARTICLE_LANGUAGE = re.compile(r"\[\[Category:[^\]|]*?([A-Z][a-z]+)-language films")
+# A list is "mixed" when this many of the films it links to are foreign: its rows
+# without an article (which have no country of their own) may not be Indian films.
+MIXED_LIST_MIN_FOREIGN = 5
+MIXED_LIST_FOREIGN_SHARE = 0.2
 NOT_A_FILM_LINK = re.compile(r"^(Lists? of |Category:|File:|Image:|:)", re.IGNORECASE)
 
 
@@ -311,6 +315,12 @@ def accept_title_match(form: str, film_years: set[int], film_languages: set[str]
     if years is None:
         return language_matches
     return year_fits and not language_conflicts
+
+
+def is_mixed_list(foreign_films: int, indian_films: int) -> bool:
+    """Whether a list names enough foreign films that its other rows cannot be assumed Indian."""
+    return (foreign_films >= MIXED_LIST_MIN_FOREIGN
+            and foreign_films >= MIXED_LIST_FOREIGN_SHARE * (foreign_films + indian_films))
 
 
 def wikipedia_url(title: str) -> str:
@@ -621,10 +631,12 @@ def resolve(run_id: str) -> dict:
             listed_on.setdefault(qid, set()).add(title)
     added["listed_on"] = [sorted(listed_on.get(qid, [])) for qid in added["qid"]]
     all_film_qids = seed_qids | added_qids
+    foreign_qids = {q for q in unknown if is_film(q)} - added_qids      # kept as light records, not as Indian films
 
     # 6. Per-list tables and the verification file.
     film_info = known_films
     list_rows, list_only, checklist = [], [], []
+    foreign_rows: dict[str, set[str]] = {}       # foreign film -> lists that give it a row
     # Which films' articles are saved (by ``sutradhar-ingest wikipedia``; run resolve again after it).
     downloaded = wikipedia.downloaded_qids(config.RAW_WIKIPEDIA_DIR / run_id)
 
@@ -632,13 +644,14 @@ def resolve(run_id: str) -> dict:
               linked_title: str | None = None, qid: str | None = None, possible_title: str | None = None) -> None:
         """One line of the human verification file."""
         known = qid in all_film_qids
+        described = known or qid in foreign_qids
         checklist.append({
             "list_title": list_title, "list_url": wikipedia_url(list_title),
             "list_language": language, "list_year": year, "entry_year": entry_year,
             "title_on_list": label, "status": status,
-            "wikidata_id": qid, "dataset_title": film_info.at[qid, "title_en"] if known else None,
-            "dataset_year": film_info.at[qid, "year"] if known else None,
-            "imdb_id": film_info.at[qid, "imdb_id"] if known else None,
+            "wikidata_id": qid, "dataset_title": film_info.at[qid, "title_en"] if described else None,
+            "dataset_year": film_info.at[qid, "year"] if described else None,
+            "imdb_id": film_info.at[qid, "imdb_id"] if described else None,
             "article": linked_title,
             "article_url": wikipedia_url(linked_title) if linked_title and status != "title_only_red_link" else None,
             "article_downloaded": ("yes" if qid in downloaded else "no") if known else None,
@@ -654,7 +667,7 @@ def resolve(run_id: str) -> dict:
         language, year = list_language_and_year(title)
         page_qids = {page["qid"] for page in pages.values() if page["qid"]}
         kept, unparsed = parsed[title]
-        without_article = matched_here = 0
+        without_article = matched_here = foreign_here = 0
         entry_qids: set[str] = set()
         for entry, page_title, page in kept:
             common = (title, language, year, entry.year, entry.label)
@@ -663,8 +676,10 @@ def resolve(run_id: str) -> dict:
                 entry_qids.add(page["qid"])
                 continue
             if page and is_film(page["qid"]):
-                check(*common, "foreign_film_not_added", entry.found_by, page_title, page["qid"])
-                continue                                    # a foreign film, not ours
+                check(*common, "foreign_film_light_record", entry.found_by, page_title, page["qid"])
+                foreign_rows.setdefault(page["qid"], set()).add(title)
+                foreign_here += 1
+                continue                                    # a foreign film: a light record, not an Indian film
             if (title, entry) in matched:                   # its article was found by name
                 match_title, qid = matched[(title, entry)]
                 check(*common, held(qid) + "_matched_by_title", entry.found_by, match_title, qid)
@@ -696,7 +711,8 @@ def resolve(run_id: str) -> dict:
             "rows_not_understood": unparsed,
             "films_linked": len(page_qids & all_film_qids), "films_in_seed": len(page_qids & seed_qids),
             "films_added": len(page_qids & added_qids), "films_matched_by_title": matched_here,
-            "rows_without_article": without_article,
+            "rows_without_article": without_article, "foreign_film_rows": foreign_here,
+            "mixes_countries": is_mixed_list(foreign_here, len(entry_qids)),
         })
 
     lists_table = pd.DataFrame.from_records(list_rows)
@@ -705,12 +721,26 @@ def resolve(run_id: str) -> dict:
     for table in (list_only_table, lists_table):
         table["year"] = table["year"].astype("Int64")
     list_only_table["entry_year"] = list_only_table["entry_year"].astype("Int64")
+    mixed_lists = set(lists_table.loc[lists_table["mixes_countries"], "list_title"])
+    list_only_table["list_mixes_countries"] = list_only_table["list_title"].isin(mixed_lists)
+
+    # Foreign films the lists link to: light records, as for foreign originals in the seed.
+    foreign = candidate_table[candidate_table["qid"].isin(foreign_qids)].copy()
+    mentioned_on: dict[str, set[str]] = {}
+    for title, (pages, _) in list_links.items():
+        for qid in {page["qid"] for page in pages.values()} & foreign_qids:
+            mentioned_on.setdefault(qid, set()).add(title)
+    foreign["mentioned_on"] = [sorted(mentioned_on.get(qid, [])) for qid in foreign["qid"]]
+    foreign["listed_as_entry_on"] = [sorted(foreign_rows.get(qid, [])) for qid in foreign["qid"]]
+    foreign.to_parquet(out_dir / "foreign_films_from_lists.parquet", index=False)
     added.to_parquet(out_dir / "films_added_from_lists.parquet", index=False)
     lists_table.to_parquet(out_dir / "list_pages.parquet", index=False)
     list_only_table.to_parquet(out_dir / "list_only_entries.parquet", index=False)
 
     # Files for a person to check against Wikipedia; utf-8-sig so spreadsheets read them correctly.
     checklist_table = pd.DataFrame.from_records(checklist)
+    checklist_table.insert(7, "list_mixes_countries",
+                           checklist_table["list_title"].isin(mixed_lists).map({True: "yes", False: ""}))
     for column in ("list_year", "entry_year", "dataset_year"):
         checklist_table[column] = checklist_table[column].astype("Int64")
     checklist_table.to_csv(out_dir / "list_verification.csv", index=False, encoding="utf-8-sig")
@@ -736,7 +766,10 @@ def resolve(run_id: str) -> dict:
         "added_because_a_list_links_to_them": len(linked_new),
         "added_because_their_article_was_found_by_title": len(matched_new),
         "added_with_enwiki_article": int(added["enwiki_title"].notna().sum()),
-        "foreign_films_mentioned_not_added": len({q for q in unknown if is_film(q)} - linked_new),
+        "foreign_films_kept_as_light_records": len(foreign_qids),
+        "of_which_have_a_row_on_a_list": len(foreign_rows),
+        "lists_that_mix_countries": sorted(mixed_lists),
+        "rows_without_article_on_mixed_lists": int(list_only_table["list_mixes_countries"].sum()),
         "seed_films_not_on_any_list": len(seed_qids - listed_films),
         "entries_matched_to_an_article_by_title": len(matched),
         "rows_without_article": dict(Counter(list_only_table["kind"])),
