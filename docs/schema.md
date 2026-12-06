@@ -103,6 +103,10 @@ One row per person per role per film.
 | sources | string | |
 | similar_name | bool | As in cast_credit |
 
+### person_alias
+A Wikidata item found to be a second item for a person already in `person`
+(`alias_id`, `person_id`, `films_together`, `alias_films`). Credits use `person_id`.
+
 ### company_credit
 Studios and distributors from the infobox: `movie_qid`, `role` (`studio`,
 `distributor`), `company_qid` (nullable), `name`, `note`.
@@ -112,9 +116,13 @@ A credit gets a person ID from, in order: the Wikidata item of the page the
 name links to (only if Wikidata says that page is a person); the Wikidata item
 holding the credit's IMDb name ID; the same name carrying an ID elsewhere in
 the same film; an IMDb name ID. Names are compared with spacing, dots and
-accents removed. An IMDb credit still unmatched is then joined to the one
-credit in the film whose name has the same words in another order or is at
-least 88% alike (`similar_name = true`). Names are never matched across films.
+accents removed, and the same role is tried before the whole film. Two
+Wikidata items that films show to be one person are joined (`person_alias`).
+A credit only IMDb gives is then joined to the one credit in the film that
+fits: a spelling at least 88% alike or the same words in another order; the
+same character played by compatible names; or the only unmatched name on each
+side of one crew role (`similar_name = true`). The full rules are in
+[PLAN.md](PLAN.md). Names alone are never matched across films.
 
 ### derivation_link
 One row per pair "film X is derived from work Y".

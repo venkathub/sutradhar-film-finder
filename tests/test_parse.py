@@ -159,3 +159,30 @@ def test_character_ends_at_an_unclosed_link_or_stray_braces():
                             "* Harshad as Dhanraj, a sidekick}}Members of a choir appear in the song.")
     assert [(member.name, member.character) for member in cast] == [
         ("Napoleon", "Nallama"), ("Harshad", "Dhanraj, a sidekick")]
+
+
+def test_cast_lines_in_other_shapes():
+    cast = parse.parse_cast("""* [[Asrani]] <small>as</small> Ganesh
+* [[Champa (actress)|Gulshan Ara Akter Champa]] As Champa
+* Yunus Parvez: Charlie
+* Inspector Rajesh: [[Rahul Singh (actor)|Rahul Singh]]
+* Music: Ilaiyaraaja
+* Edith Fernandes as Mary
+* Amit Sial (cameo)
+* Milind Gunaji, Nimish Kathale and Vrishasen Dabholkar
+* Nagesh, the hero's friend, a rich man
+* Amzath Khan (voice: Gowtham) as Raja
+* etc""")
+    assert [(member.name, member.character) for member in cast] == [
+        ("Asrani", "Ganesh"), ("Gulshan Ara Akter Champa", "Champa"), ("Yunus Parvez", "Charlie"),
+        ("Rahul Singh", "Inspector Rajesh"), ("Edith Fernandes", "Mary"), ("Amit Sial", None),
+        ("Milind Gunaji", None), ("Nimish Kathale", None), ("Vrishasen Dabholkar", None),
+        ("Nagesh", "the hero's friend, a rich man"), ("Amzath Khan", "Raja")]
+    assert cast[3].link == "Rahul Singh (actor)"
+
+
+def test_remade_after_a_relative_clause_names_the_film_before_it():
+    text = ("The film inspired the 1991 Telugu film [[Chitram Bhalare Vichitram]], which was remade in Kannada "
+            "as [[Bombat Hendthi]]. It was remade in Hindi as [[Paying Guests]].")
+    found = {d.target: d.via for d in parse.find_derivations(text, "wikipedia:lead") if not d.forward}
+    assert found == {"Bombat Hendthi": "Chitram Bhalare Vichitram", "Paying Guests": None}

@@ -43,9 +43,18 @@ CREW_FIELDS = {
     "editing": "editor", "narrator": "narrator",
 }
 COMPANY_FIELDS = {"studio": "studio", "production_companies": "studio", "distributor": "distributor"}
-CAST_SEPARATOR = re.compile(r"\s+as\s+|\s+[–—-]\s+|\s*\.{3,}\s*|\s*…\s*|\s+in\s+(?=an?\s|the\s)")
+CAST_SEPARATOR = re.compile(r"\s+[Aa]s\s*[,:]?\s+|\s+[–—-]\s+|\s*\.{3,}\s*|\s*…\s*|\s*:\s+"
+                            r"|\s+in\s+(?=an?\s|the\s|song\b|item\b|\d)|\s+for\s+(?=an?\s|(?i:cameo|special|guest))"
+                            r"|,\s+(?=[a-z])")              # "Nagesh, the hero's friend"
+STYLED_AS = re.compile(r"\s*(?:<[^>]+>|'{2,})\s*as\s*(?:<[^>]+>|'{2,})\s*", re.IGNORECASE)
+SEVERAL_PEOPLE = re.compile(r"\s*,\s*(?:and\s+)?(?![^\[]*\]\])|\s+and\s+(?![^\[]*\]\])")
+# "Music: Ilaiyaraaja" inside a Cast section is a crew line, not an actor.
+CREW_LABEL = re.compile(r"^(?:art |music |sound |production |costume |dance |stunt |story |screenplay )?"
+                        r"(?:direct|produc|music|lyric|edit|design|cinematograph|choreograph|screenplay|story|dialogue"
+                        r"|songs?$|score|playback|singers?$|costume|make-?up|stunts?|banner|studio|camera|photograph|written)",
+                        re.IGNORECASE)
 NOT_A_PERSON = re.compile(r"^(see below|see cast|various|unknown|n/?a|tba|none|uncredited|and others?|others"
-                          r"|songs?|scores?|background scores?|bgm|original scores?|lyrics|music|dialogues?"
+                          r"|etc\.?|songs?|scores?|background scores?|bgm|original scores?|lyrics|music|dialogues?"
                           r"|screenplay|story)\s*:?\s*$", re.IGNORECASE)
 ROLE_CONTINUES = re.compile(r"(^|\s)(as|roles?|role as|roles as)$", re.IGNORECASE)
 # Links that are never the work a film derives from.
@@ -86,6 +95,10 @@ ITALIC = re.compile(r"''+([^'\n]{2,80}?)''+")
 LOOK_BACK = 60          # letters before "dubbed" that may hold the language ("The Telugu dubbed version ...")
 
 
+RELATIVE_CLAUSE = re.compile(r"\b(?:which|that)\b[^.;]*$", re.IGNORECASE)
+MAX_GAP_TO_RELATIVE_CLAUSE = 60
+
+
 class Person(NamedTuple):
     name: str
     link: str | None        # the Wikipedia page the name links to
@@ -111,6 +124,7 @@ class Derivation(NamedTuple):
     position: int           # 1 for the first link after the statement; later links are less likely the work meant
     evidence: str           # wikipedia:lead | wikipedia:infobox | wikipedia:section
     sentence: str
+    via: str | None = None  # "inspired X, which was remade as Y": Y derives from X, the page linked just before
 
 
 # --------------------------------------------------------------------------
@@ -146,6 +160,45 @@ def split_people(value: str) -> list[Person]:
     return people
 
 
+def split_role(item: str) -> tuple[str, str | None, bool]:
+    """Split a cast line into (actor wikitext, role wikitext, split at a colon).
+
+    The split is at the first separator outside a link or bracket. With a
+    colon the order is not fixed ("Actor: Role" or "Role: Actor"), so the side
+    holding the only link is taken as the actor.
+    """
+    for match in CAST_SEPARATOR.finditer(item):
+        left, right = item[:match.start()], item[match.end():]
+        if left.strip() and left.count("[[") <= left.count("]]") and left.count("(") <= left.count(")"):
+            at_colon = ":" in match.group(0)
+            if at_colon and "[[" not in left and right.lstrip().startswith("[["):
+                left, right = right, left
+            return left, right, at_colon
+    return item, None, False
+
+
+def looks_like_names(pieces: list[str]) -> bool:
+    """Whether every piece reads as a person's name: a few capitalised words, nothing else."""
+    for piece in pieces:
+        words = wt.plain_text(piece).split()
+        if not 1 <= len(words) <= 4 or not all(word[:1].isupper() and "'" not in word for word in words):
+            return False
+    return True
+
+
+def clean_name(wikitext: str) -> str:
+    """A person's name without trailing notes such as "(cameo)" or "(actor)"."""
+    name = wt.plain_text(wikitext).strip(" ,;:")
+    while match := TRAILING_NOTE.search(name):
+        name = name[:match.start()].strip(" ,;:")
+    return name
+
+
+def is_name(name: str) -> bool:
+    return (bool(name) and len(name) <= MAX_NAME_LENGTH and not name.endswith(":") and not NOT_A_PERSON.match(name)
+            and not name.lower().startswith("as ") and not LEFTOVER_MARKUP.search(name))
+
+
 def parse_cast(section_body: str) -> list[CastMember]:
     """Actors and the characters they play, from a Cast section's bulleted lines."""
     members: list[CastMember] = []
@@ -159,25 +212,30 @@ def parse_cast(section_body: str) -> list[CastMember]:
         while item.endswith("}}") and item.count("}}") > item.count("{{"):
             item = item[:-2].rstrip()
         item = wt.expand_templates_keeping_links(item).strip()
+        item = STYLED_AS.sub(" as ", item)                    # "<small>as</small>", "''as''"
         if len(match.group(1)) > 1 and roles_open and members:
             # "* Actor in a triple role as" followed by "** Role" lines.
             role = wt.plain_text(item).strip(" ,;:.")
             members[-1] = members[-1]._replace(character=" / ".join(filter(None, (members[-1].character, role))) or None)
             continue
-        parts = CAST_SEPARATOR.split(item, maxsplit=1)
-        actor_text = parts[0]
-        if "[[" in actor_text and "]]" not in actor_text:        # the separator fell inside a link
-            actor_text, parts = item, [item]
-        name = wt.plain_text(actor_text).strip(" ,;:")
-        if (not name or len(name) > MAX_NAME_LENGTH or name.endswith(":") or NOT_A_PERSON.match(name)
-                or LEFTOVER_MARKUP.search(name)):
+        actor_text, role_text, at_colon = split_role(item)
+        name = clean_name(actor_text)
+        if (at_colon and CREW_LABEL.match(name)) or not is_name(name):
             continue
-        character = wt.plain_text(parts[1]) if len(parts) > 1 else ""
+        character = wt.plain_text(role_text) if role_text else ""
         # A link left open at the line's end, or braces closing a column layout: the role ends there.
         character = re.split(r"\[\[|\]\]|\{\{|\}\}", character)[0].strip(" ,;:.")
+        character = re.sub(r"^as\s+", "", character, flags=re.IGNORECASE)
         roles_open = not character or bool(ROLE_CONTINUES.search(character))
         if character and roles_open:
             character = ""                                    # "a triple role as": the roles follow
+        several = [piece for piece in SEVERAL_PEOPLE.split(actor_text) if piece.strip()]
+        if not character and not role_text and len(several) >= 3 and looks_like_names(several):
+            # "A, B, C and D" on one line with no role: one credit each.
+            people = [(clean_name(piece), wt.first_link_target(piece)) for piece in several]
+            members += [CastMember(person, link, None) for person, link in people if is_name(person)]
+            roles_open = False
+            continue
         members.append(CastMember(name, wt.first_link_target(actor_text), character or None))
     return members
 
@@ -209,12 +267,18 @@ def find_derivations(wikitext: str, evidence: str) -> list[Derivation]:
             if not match:
                 continue
             targets = [target for target in wt.link_targets(sentence[match.end():]) if not NOT_A_SOURCE.search(target)]
+            via = None
+            if not forward:
+                before = list(wt.FIRST_LINK.finditer(sentence[:match.start()]))
+                gap = sentence[before[-1].end():match.start()] if before else ""
+                if before and len(gap) <= MAX_GAP_TO_RELATIVE_CLAUSE and RELATIVE_CLAUSE.search(gap):
+                    via = (wt.link_targets(before[-1].group(0)) or [None])[0]
             # A source is one work, but the first link is often its author or language, so keep a few.
             for position, target in enumerate(targets if not forward else targets[:3], 1):
                 if (relation, forward, target) not in seen:
                     seen.add((relation, forward, target))
                     found.append(Derivation(relation, forward, target, position, evidence,
-                                            wt.plain_text(sentence)[:400]))
+                                            wt.plain_text(sentence)[:400], via))
     return found
 
 

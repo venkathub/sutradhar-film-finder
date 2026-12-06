@@ -121,38 +121,71 @@ IMDb (`imdb_*.parquet`, personal use only, never redistributed):
 Final tables (`sutradhar-build tables`; columns in [schema.md](schema.md)):
 
 - **movie**: 34,461 films; 25,993 are on a source list (`on_source_list`), 27,531 have their article, 19,029 a plot. Every film has a `title`: 32,820 from the Wikidata English label, 2 from the article name, 118 from IMDb, 1,521 from a Wikidata label in another language (almost all in the native script, not transliterated). Year known for 33,981 (29,047 from Wikidata, 4,451 from the infobox, 47 from the article's category, 436 from IMDb); language for 33,341; runtime for 23,595 (15,258 infobox, 8,243 IMDb, 94 Wikidata); a genre for 26,371.
-- **cast_credit**: 448,684 rows over 32,403 films; 81% carry a person ID. By source: Wikipedia only 174,267; Wikipedia and IMDb 121,628; all three 58,705; IMDb only 58,795; Wikipedia and Wikidata 21,623; Wikidata only 7,018; Wikidata and IMDb 6,648.
-- **crew_credit**: 253,714 rows; 31,981 films have a director (27,782 one, 3,571 two). 83% carry a person ID.
-- **person**: 94,535 identified people: 19,426 with a Wikidata ID, 75,109 known only by an IMDb name ID.
+- **cast_credit**: 445,254 rows over 32,403 films; 81% carry a person ID. By source: Wikipedia only 171,291; Wikipedia and IMDb 124,151; all three 59,146; IMDb only 55,843; Wikipedia and Wikidata 21,478; Wikidata only 6,726; Wikidata and IMDb 6,619.
+- **crew_credit**: 246,692 rows; 31,981 films have a director (29,199 one, 2,296 two). 85% carry a person ID.
+- **person**: 93,152 identified people: 19,105 with a Wikidata ID, 74,047 known only by an IMDb name ID. `person_alias` lists 303 Wikidata items found to be a second item for a person already present.
 - **company_credit**: 37,546 studio and distributor rows.
-- **derivation_link**: 5,191 links (3,103 remake, 1,785 based on, 302 adaptation, 1 dub). 4,204 have a film as source; 3,216 join two dataset films; 3,807 dataset films have a film source. Of the 2,742 films whose article names a remake source, 2,675 resolved to a film. 141 links come from Wikidata alone and 365 are stated by both.
+- **derivation_link**: 5,173 links (3,085 remake, 1,786 based on, 301 adaptation, 1 dub). 4,186 have a film as source; 3,198 join two dataset films; 3,807 dataset films have a film source. Of the 2,742 films whose article names a remake source, 2,675 resolved to a film. 141 links come from Wikidata alone and 365 are stated by both.
 - **dubbed_title**: 1,425 titles over 1,132 films (see above). A sample of 40 was read: all 40 were titles of the right film; in 2 the language was one of several named.
 - **foreign_film**: 1,124 light records (list films plus remake sources and foreign remakes); 12 have no country on Wikidata.
 
 How credits are merged:
 
 - A credit gets a person ID from the Wikidata item its name links to (only if Wikidata types that page as a person), else from the item holding its IMDb name ID, else from an IMDb name ID alone. The same name from two sources inside one film is one credit. Names are never matched across films.
-- Wikipedia and IMDb often spell a name differently. Inside one film, an IMDb credit left unmatched is joined to a credit with the same words in another order or a spelling at least 88% alike, when exactly one candidate fits. 4,242 cast and 8,450 crew rows were joined this way and carry `similar_name = true`. A sample of 40 was read and all looked like the same person; this is a sample, not a full check. The rule is `same_person_in_film()` in `build.py`. One name under two IMDb IDs in a film is joined to neither.
+- An ID is adopted from the same name in the same film, in the same role first, so an actor and a director of one name each keep their own.
+- Wikidata often holds two items for one person (the one a Wikipedia page links to, and one made from IMDb). When a film shows the same name under two items from different sources, they are joined: everywhere if they meet in a quarter or more of the rarer item's films (303 items), otherwise in that film only, keeping the item Wikidata or IMDb gives over a bare page link.
+- An IMDb name ID matched by name to one Wikidata person in two or more films, whose Wikidata name fits, is that person in every film (1,084 IDs).
+- Wikipedia and IMDb often spell a name differently. Inside one film, a credit only IMDb gives is joined to a credit IMDb does not give when exactly one candidate fits and one of these holds: the same words in another order or a spelling at least 88% alike; the same character played, by names of which one contains the other or that are 80% alike; the only unmatched name on each side of one crew role, with names that fit the same way (or, for director, cinematographer, editor and composer, share a word of five letters or more and otherwise start alike). 6,494 cast and 15,092 crew rows were joined this way and carry `similar_name = true`. One name under two IMDb IDs in a film is joined to neither.
 - Character name is taken from Wikipedia first, then Wikidata, then IMDb.
 
 How remake links are read:
 
 - After "remake of", the first linked page that Wikidata types as a film is the source; after "based on" or "adaptation of", the first that is a creative work. 2,575 statements had no such link (mostly "based on" a person's life, an event or an unlinked book) and give no link.
 - In "a remake of A, which was also remade as B", B is recorded as coming from A.
-- 127 links have a source dated after the derived film (`year_conflict`). Samples show two causes: a sentence about a sequel or a later film read as a source, and wrong years on Wikidata. They are kept and flagged for Phase 4.
+- In "inspired A, which was remade as B", B is likewise recorded as coming from A.
+- 123 links have a source dated after the derived film (`year_conflict`). Samples show two causes: a sentence about a sequel or a later film read as a source, and wrong years on Wikidata. They are kept and flagged for Phase 4.
 
 Limits:
 
 - 19% of cast rows have a name only (no link on Wikipedia and no IMDb match in that film).
-- Spelling variants further apart than the rule allows stay as two credits, so a film can list one person twice (IMDb-only cast rows: 58,795).
-- A person with a Wikidata item but no IMDb ID there, credited on IMDb under an ID, appears as two people across films unless a film joins them by name.
+- Spelling variants further apart than the rules allow stay as two credits, so a film can list one person twice (IMDb-only cast rows: 55,843; see the content check below for how many are likely missed).
+- A person with a Wikidata item but no IMDb ID there, credited on IMDb under an ID, is one person across films only once two films match them by name; 484 IMDb IDs still sit on two people.
 - IMDb rows attach to every dataset film that shares the IMDb ID (22 IDs are shared by two Wikidata records).
 - Title-only films (22,071) stay in `title_only_film` and `title_only_credit`, apart from `movie`.
-- One film can hold the same name under two different IDs (796 cast names, for example two IMDb IDs for one name, or a Wikipedia link and a Wikidata cast entry pointing at different people). They stay as two credits for Phase 4.
+- One film can hold the same name under two different IDs (383 cast names): one source lists two people of that name, or the name stands under two IMDb IDs. They stay as two credits.
 - 37 credits have an ID but no name (people with no label on Wikidata in any language, or absent from IMDb's name file).
 - 35 pairs of films each name the other as their source; most are a "was remade as" sentence read from both articles. For Phase 4's cycle check.
 - Dubbed titles written without quotes or italics are not read, and Hindi dubs released only on television or YouTube are often not in the article at all.
-- Checked by counts, unit tests (53) and reading samples, not row by row. Known weak spots from parsing remain: de-duplication of title-only films is by exact title, so spelling variants of one film stay separate; a film on a decade list with no year and on a year list counts twice.
+- Checked by counts over every row, unit tests (62) and reading samples (below), not row by row. Known weak spots from parsing remain: de-duplication of title-only films is by exact title, so spelling variants of one film stay separate; a film on a decade list with no year and on a year list counts twice.
+
+### Phase 3: content check (2026-12-07)
+
+`sutradhar-build audit` measures the tables over every row and writes `audit_report.json`.
+
+Structure (all rows): no duplicate film or person keys; no credit for a film or person that is missing; no person twice in one film's cast; no link from a film to itself; no wiki markup in any plot, lead, name or character; no film without a title.
+
+Agreement between sources (all rows where both sources speak):
+
+| Measure | Films or rows compared | Agree |
+|---|---|---|
+| Release year, Wikidata vs infobox | 22,727 | 95.6% same, 98.6% within a year |
+| Release year, infobox vs IMDb | 25,645 | 96.2% same, 98.9% within a year |
+| Director, Wikipedia vs IMDb: at least one shared credit | 25,160 | 96.3% (was 90.8% before this check) |
+| Director, Wikipedia vs Wikidata | 19,538 | 97.3% |
+| IMDb's first three billed actors found on a Wikipedia cast credit | 75,049 | 89.2% (was 87.6%) |
+| Remake source not later than the remake | 2,772 | 96.5% |
+
+What the disagreement is, from reading samples:
+
+- **Directors (45 of the 933 films that do not meet):** about a third are real differences between the sources, a third are duos or "brothers" that one source credits as one name and the other as two people, and a third are one person still held as two (spellings too far apart). That puts missed director merges near 1% of films.
+- **Lead actors:** 8,133 IMDb leads have no Wikipedia credit. For 1,441 a name that might be the same person exists among the film's other credits; in a sample of 50 about 30 were the same person. That puts missed merges near 1.2% of lead actors; the rest are actors the Wikipedia cast does not list.
+- **Joins made on a similar name (220 read):** 160 drawn across the three rules, 1 or 2 doubtful; 60 drawn from the weakest 8% (no similar spelling, neither name inside the other), 4 or 5 doubtful before two rules were tightened. Estimated wrong joins: about 1 to 1.5% of the 21,586.
+- **Remake links (50 read):** 48 right. One wrong kind ("inspired A, which was remade as B") is now read correctly and removed 18 links; the other is a link that leads to a different film of the same name.
+- **Dubbed titles (40 read):** all 40 the right film; 2 with one of several languages.
+
+What the check changed: cast lines written as `<small>as</small>`, "As", "Actor: Role", "Role: [[Actor]]", with a trailing "(cameo)", or naming several actors on one line are now read (1,046 names had held the role as well); the identity rules above. 178 cast names (0.04%) still hold a bracket, a colon or a role, from cast lines in rare shapes such as "Sanjay Dutt (Hindi) / Srihari" for two language versions.
+
+These figures are estimates from samples of 40 to 220 read by the builder, not by a second person, and a sample of 50 with 2 errors is consistent with a true error rate anywhere from about 1% to 13%.
 
 ## Risks
 

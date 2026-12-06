@@ -2,7 +2,7 @@ import pandas as pd
 
 from sutradhar.seed import NOT_A_FILM_PAGE
 
-from sutradhar.build import (CREDIT_COLUMNS, choose_source, first_filled, identify, merge_credits, name_key,
+from sutradhar.build import (CREDIT_COLUMNS, choose_source, compatible_names, pair_in_context, share_a_long_word, first_filled, identify, merge_credits, name_key,
                              pair_similar_names, pick_label, same_person_in_film)
 
 
@@ -128,3 +128,75 @@ def test_label_for_an_item_with_no_english_label():
 def test_list_pages_are_not_films():
     assert NOT_A_FILM_PAGE.search("List of Indian films of 2027")
     assert not NOT_A_FILM_PAGE.search("Listen... Amaya")
+
+
+def test_compatible_names_need_context_but_accept_fuller_and_respelled_names():
+    assert compatible_names("Sivam", "Sivam M")
+    assert compatible_names("Ramkumar", "Ramkumar Subbaraman")
+    assert compatible_names("Raghavan", "N. Ragavan")
+    assert not compatible_names("P. Bhaskaran", "Vijay")
+    assert not compatible_names("S. P. Muthuraman", "G. N. Rangarajan")
+    assert not compatible_names("K.", "K. Balachander")            # an initial alone is not a name
+
+
+def test_the_same_character_or_the_only_director_joins_two_spellings():
+    loose = {"Asma Badar": ({"cast"}, "geetha"), "Jadesh Kumar": ({"director"}, ""), "Ravi": ({"cast"}, "")}
+    open_ = {"Asma": ({"cast"}, "geetha"), "Jadesh Kumar Hampi": ({"director"}, ""), "Ravi Teja": ({"cast"}, "")}
+    assert pair_in_context(loose, open_) == {"Asma Badar": "Asma", "Jadesh Kumar": "Jadesh Kumar Hampi"}
+    # Two directors left on one side: no telling which is meant.
+    assert pair_in_context({"Sivam": ({"director"}, "")},
+                           {"Sivam M": ({"director"}, ""), "Sivam K": ({"director"}, "")}) == {}
+
+
+def test_two_wikidata_items_for_one_person_become_one():
+    rows = pd.DataFrame(
+        [credit(movie_qid=film, role="cast", qid="Q28561318", name="Swaroop Kumar", source="wikipedia")
+         for film in ("Q1", "Q2")]
+        + [credit(movie_qid=film, role="cast", qid="Q130527279", nm="nm5", name="Swaroop Kumar", source="imdb")
+           for film in ("Q1", "Q2")]
+        + [credit(movie_qid="Q3", role="cast", qid="Q28561318", name="Swaroop Kumar", source="wikipedia"),
+           credit(movie_qid="Q3", role="cast", qid="Q28561318", name="Swaroop Kumar", source="wikidata")])
+    found = identify(rows, {}, {})
+    assert found["person_id"].nunique() == 1
+    assert found.attrs["aliases"][["alias_id", "person_id"]].values.tolist() == [["Q130527279", "Q28561318"]]
+
+
+def test_a_link_to_a_namesake_is_corrected_in_that_film_only():
+    rows = pd.DataFrame(
+        [credit(movie_qid=f"Q{number}", role="cast", qid="Q900", nm="nm9", name="Kalpana", source="imdb")
+         for number in range(1, 9)]
+        + [credit(movie_qid=f"Q{number}", role="cast", qid="Q800", name="Kalpana", source="wikipedia")
+           for number in range(11, 19)]
+        + [credit(movie_qid="Q1", role="cast", qid="Q800", name="Kalpana", source="wikipedia")])
+    found = identify(rows, {}, {})
+    assert found.attrs["aliases"].empty                              # two people, both kept
+    assert set(found.loc[found["movie_qid"] == "Q1", "person_id"]) == {"Q900"}
+    assert set(found.loc[found["movie_qid"] == "Q11", "person_id"]) == {"Q800"}
+
+
+def test_an_imdb_id_matched_by_name_in_two_films_is_that_person_everywhere():
+    rows = pd.DataFrame(
+        [credit(movie_qid=film, role="cast", qid="Q7", name="Meena Kumari", source="wikipedia") for film in ("Q1", "Q2")]
+        + [credit(movie_qid=film, role="cast", nm="nm7", name="Meena Kumari", source="imdb") for film in ("Q1", "Q2", "Q3")])
+    assert set(identify(rows, {}, {}, {"Q7": "Meena Kumari"})["person_id"]) == {"Q7"}
+    # Without a Wikidata name that fits (a link that redirects to a duo's page), the third film stays apart.
+    apart = identify(rows, {}, {}, {"Q7": "Nadeem–Shravan"})
+    assert set(apart.loc[apart["movie_qid"] == "Q3", "person_id"]) == {"imdb:nm7"}
+
+
+def test_initials_and_first_letters_must_agree():
+    assert compatible_names("Arvind K.", "Arvind Kumar")
+    assert not compatible_names("Rahul H.A", "Rahul Deva")
+    assert share_a_long_word("Aneel Kanneganti", "Ani Kanneganti")
+    assert not share_a_long_word("Manoj Shaw", "Manoj Gupta")
+    assert not share_a_long_word("Faizuddin Ahmed", "Tarikuddin Ahmed")
+
+
+def test_a_director_and_an_actor_of_one_name_keep_their_own_ids():
+    rows = pd.DataFrame([
+        credit(movie_qid="Q1", role="director", name="Deepan Chakravarthy", source="wikipedia"),
+        credit(movie_qid="Q1", role="director", nm="nm1", name="Deepan Chakravarthy", source="imdb"),
+        credit(movie_qid="Q1", role="cast", nm="nm2", name="Deepan Chakravarthy", source="imdb"),
+    ])
+    found = identify(rows, {}, {})
+    assert list(found["person_id"]) == ["imdb:nm1", "imdb:nm1", "imdb:nm2"]

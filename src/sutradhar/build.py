@@ -34,7 +34,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import config, seed
+from . import audit, config, seed
 from .wikidata import read_cached
 
 log = logging.getLogger(__name__)
@@ -55,6 +55,12 @@ RELATION_RANK = {"remake": 0, "dub": 1, "adaptation": 2, "based_on": 3}
 MAX_RUNTIME_MINUTES = 900
 SIMILAR_NAME_RATIO = 0.88           # share of matching letters for two spellings to count as one name
 MIN_SIMILAR_NAME_LENGTH = 6
+COMPATIBLE_NAME_RATIO = 0.8         # for names the context has already narrowed to one candidate
+# Roles a film usually gives to one person; producers and writers often share a family name.
+SINGLE_HOLDER_ROLES = {"director", "cinematographer", "editor", "composer"}
+MIN_CHARACTER_LENGTH = 4            # a character name shorter than this is not evidence of who plays it
+DUPLICATE_ITEM_SHARE = 0.25         # share of the rarer item's films in which two items must meet to be one person
+LEARNED_ID_SHARE = 0.8              # share of an IMDb id's matched films that must agree on one person
 CREDIT_COLUMNS = ["movie_qid", "role", "role_detail", "qid", "nm", "name", "character_name", "billing_order",
                   "source"]
 
@@ -75,14 +81,18 @@ def name_key(name: str | None) -> str:
 def adopt_ids(rows: pd.DataFrame, column: str) -> pd.DataFrame:
     """Give rows that lack ``column`` the id carried by the same name in the same film.
 
-    Nothing is adopted when a film has that name under two different ids.
+    The same role is tried first: a film can credit an actor and a director
+    of one name, and each should take the id of their own namesake. Nothing is
+    adopted when the name stands under two different ids.
     """
-    known = rows[rows[column].notna() & (rows["name_key"] != "")]
-    known = known[["movie_qid", "name_key", column]].drop_duplicates()
-    known = known[~known.duplicated(["movie_qid", "name_key"], keep=False)]
-    merged = rows.merge(known.rename(columns={column: "_adopted"}), on=["movie_qid", "name_key"], how="left")
-    merged[column] = merged[column].fillna(merged["_adopted"])
-    return merged.drop(columns="_adopted")
+    for scope in (["movie_qid", "role", "name_key"], ["movie_qid", "name_key"]):
+        known = rows[rows[column].notna() & (rows["name_key"] != "")]
+        known = known[[*scope, column]].drop_duplicates()
+        known = known[~known.duplicated(scope, keep=False)]
+        merged = rows.merge(known.rename(columns={column: "_adopted"}), on=scope, how="left")
+        merged[column] = merged[column].fillna(merged["_adopted"])
+        rows = merged.drop(columns="_adopted")
+    return rows
 
 
 def same_person_in_film(name: str, other: str) -> bool:
@@ -112,64 +122,243 @@ def pair_similar_names(names: list[str], others: list[str]) -> dict[str, str]:
     return {name: found[0] for name, found in matches.items() if len(found) == 1 and claimed[found[0]] == 1}
 
 
-def adopt_similar_names(rows: pd.DataFrame) -> pd.DataFrame:
-    """Join IMDb-only credits to the same film's credits whose name is spelled a little differently.
+def compatible_names(name: str, other: str) -> bool:
+    """A looser test than ``same_person_in_film``, for use where the context leaves one candidate.
 
-    Only credits that exact matching left apart are compared: IMDb rows whose
-    name id nobody else in the film carries, against rows with no IMDb id.
-    Rows joined this way are marked ``similar_name`` so they can be reviewed or dropped.
+    True when one name's words are all in the other ("Sivam" / "Sivam M",
+    "Ramkumar" / "Ramkumar Subbaraman"), initials aside, or the names without
+    initials are spelled alike ("Raghavan" / "N. Ragavan").
+    """
+    words = [word for word in _words(name) if len(word) > 1]
+    other_words = [word for word in _words(other) if len(word) > 1]
+    if not words or not other_words:
+        return False
+    short, long = sorted((set(words), set(other_words)), key=len)
+    if short <= long and max(map(len, short)) >= 4:
+        # "Rahul H. A." is not "Rahul Deva": an initial on the shorter name must fit a word the longer one adds.
+        shorter = name if set(words) == short else other
+        initials = {word for word in _words(shorter) if len(word) == 1}
+        added = {word[0] for word in long - short}
+        if not initials or not added or initials & added:
+            return True
+    return difflib.SequenceMatcher(None, "".join(words), "".join(other_words)).ratio() >= COMPATIBLE_NAME_RATIO
+
+
+def share_a_long_word(name: str, other: str) -> bool:
+    """Whether two names have a word of five letters or more in common ("Aneel Kanneganti" / "Ani Kanneganti")."""
+    words, other_words = set(_words(name)), set(_words(other))
+    if not any(len(word) >= 5 for word in words & other_words):
+        return False
+    # The rest must at least start alike: "Manoj Shaw" and "Manoj Gupta" share a first name, nothing more.
+    rest, other_rest = {word[0] for word in words - other_words}, {word[0] for word in other_words - words}
+    return not rest or not other_rest or bool(rest & other_rest)
+
+
+def pair_in_context(loose: dict[str, tuple[set[str], str]], open_: dict[str, tuple[set[str], str]]) -> dict[str, str]:
+    """Pair one film's unmatched IMDb names (``loose``) with its unmatched names from the other sources.
+
+    Each side maps a name to (its roles, its character as a ``name_key``). Three
+    kinds of evidence, strongest first: a similar spelling; the same character
+    played, by names that are compatible; the only name left on each side of
+    one crew role, compatible or sharing a long word.
+    """
+    pairs = {name: other for name, other in pair_similar_names(list(loose), list(open_)).items()
+             if name_key(name) != name_key(other)}      # the same name: exact matching already declined this pair
+
+    def unpaired(side: dict, taken) -> dict:
+        return {name: value for name, value in side.items() if name not in taken}
+
+    def by_character(side: dict) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        for name, (roles, character) in side.items():
+            if "cast" in roles and len(character) >= MIN_CHARACTER_LENGTH:
+                found.setdefault(character, []).append(name)
+        return found
+
+    left, right = by_character(unpaired(loose, pairs)), by_character(unpaired(open_, pairs.values()))
+    for character in left.keys() & right.keys():
+        if len(left[character]) == 1 and len(right[character]) == 1 \
+                and compatible_names(left[character][0], right[character][0]):
+            pairs[left[character][0]] = right[character][0]
+
+    crew_roles = {role for roles, _ in loose.values() for role in roles} - {"cast"}
+    for role in sorted(crew_roles):
+        left_names = [name for name, (roles, _) in unpaired(loose, pairs).items() if role in roles]
+        right_names = [name for name, (roles, _) in unpaired(open_, pairs.values()).items() if role in roles]
+        if len(left_names) == 1 and len(right_names) == 1 and (
+                compatible_names(left_names[0], right_names[0])
+                or (role in SINGLE_HOLDER_ROLES and share_a_long_word(left_names[0], right_names[0]))):
+            pairs[left_names[0]] = right_names[0]
+    return pairs
+
+
+def _by_film(rows: pd.DataFrame) -> dict[str, dict[str, tuple[set[str], str]]]:
+    """{film: {name: (roles, character key)}} for ``pair_in_context``."""
+    films: dict[str, dict[str, tuple[set[str], str]]] = {}
+    for film, name, role, character in zip(rows["movie_qid"], rows["name"], rows["role"], rows["character_name"]):
+        roles, known = films.setdefault(film, {}).setdefault(name, (set(), ""))
+        roles.add(role)
+        films[film][name] = (roles, known or name_key(character))
+    return films
+
+
+def adopt_similar_names(rows: pd.DataFrame) -> pd.DataFrame:
+    """Join credits that exact matching left apart: IMDb's on one side, everyone else's on the other.
+
+    One side is every credit IMDb gives and Wikipedia does not; the other is
+    every credit IMDb does not give. ``pair_in_context`` decides which of them
+    are one person. A name that stands for two credits on its side is left
+    out, since which one is meant cannot be told. Joined rows are marked
+    ``similar_name`` so they can be reviewed or dropped.
     """
     rows = rows.copy()
     rows["similar_name"] = False
-    from_imdb = rows["source"] == "imdb"
-    shared = rows.loc[~from_imdb & rows["nm"].notna(), ["movie_qid", "nm"]].drop_duplicates().assign(_shared=True)
-    loose = rows[from_imdb & rows["qid"].isna() & rows["name"].notna()].merge(shared, on=["movie_qid", "nm"], how="left")
-    loose = loose[loose["_shared"].isna()].drop_duplicates(["movie_qid", "nm"])
-    # One name under two IMDb ids in a film: which of them the other credit means cannot be told.
-    loose = loose[~loose.assign(_key=loose["name"].map(name_key)).duplicated(["movie_qid", "_key"], keep=False)]
-    open_rows = rows[~from_imdb & rows["nm"].isna() & rows["name"].notna()].drop_duplicates(["movie_qid", "name"])
-    open_by_film = {film: group for film, group in open_rows.groupby("movie_qid")}
+    key = rows["qid"].fillna("imdb:" + rows["nm"]).fillna("name:" + rows["name_key"])
+    credit = [rows["movie_qid"], key]
+    in_imdb = (rows["source"] == "imdb").groupby(credit).transform("any")
+    in_wikipedia = (rows["source"] == "wikipedia").groupby(credit).transform("any")
+    named = rows["name"].notna() & (rows["name_key"] != "")
 
-    to_qid, to_nm = {}, {}
-    for film, group in loose.groupby("movie_qid"):
-        candidates = open_by_film.get(film)
-        if candidates is None:
+    def side(mask: pd.Series) -> tuple[dict, dict]:
+        part = rows[mask & named].assign(_key=key[mask & named])
+        credits_per_name = part.groupby(["movie_qid", "name_key"])["_key"].transform("nunique")
+        part = part[credits_per_name.to_numpy() == 1]
+        return _by_film(part), dict(zip(zip(part["movie_qid"], part["name"]), part["_key"]))
+
+    imdb_side, imdb_key = side(in_imdb & ~in_wikipedia)
+    other_side, other_key = side(~in_imdb)
+    films_of = rows.dropna(subset=["qid"]).groupby("qid")["movie_qid"].nunique().to_dict()
+    ids = rows.assign(_key=key).drop_duplicates(["movie_qid", "_key"]).set_index(["movie_qid", "_key"])[["qid", "nm"]]
+    ids = {index: (qid if isinstance(qid, str) else None, nm if isinstance(nm, str) else None)
+           for index, qid, nm in zip(ids.index, ids["qid"], ids["nm"])}
+
+    new_qid, new_nm, drop_nm = {}, {}, set()
+    for film, names in imdb_side.items():
+        if film not in other_side:
             continue
-        nm_of = dict(zip(group["name"], group["nm"]))
-        qid_of = dict(zip(candidates["name"], candidates["qid"]))
-        for imdb_name, other in pair_similar_names(list(nm_of), list(qid_of)).items():
-            if name_key(imdb_name) == name_key(other):
-                continue                             # the same name: exact matching already declined this pair
-            if isinstance(qid_of[other], str):
-                to_qid[(film, nm_of[imdb_name])] = qid_of[other]
+        pairs = {(imdb_key[(film, name)], other_key[(film, other)])
+                 for name, other in pair_in_context(names, other_side[film]).items()}
+        once = Counter(left for left, _ in pairs) + Counter(right for _, right in pairs)
+        for left, right in pairs:
+            if once[left] != 1 or once[right] != 1:
+                continue                                   # two spellings of one credit paired with two credits
+            (left_qid, left_nm), (right_qid, _) = ids[(film, left)], ids[(film, right)]
+            qid = max(filter(None, (right_qid, left_qid)), key=lambda q: films_of.get(q, 0), default=None)
+            if qid:
+                new_qid[(film, left)] = new_qid[(film, right)] = qid
+                if not left_qid:
+                    drop_nm.add((film, left))              # a look-alike is not proof that this IMDb id is that person's
             else:
-                to_nm[(film, other)] = nm_of[imdb_name]
+                new_nm[(film, right)] = left_nm
 
-    film_nm = pd.Series(list(zip(rows["movie_qid"], rows["nm"])), index=rows.index)
-    film_name = pd.Series(list(zip(rows["movie_qid"], rows["name"])), index=rows.index)
-    new_qid = film_nm.map(to_qid).where(from_imdb)
-    new_nm = film_name.map(to_nm).where(~from_imdb & rows["nm"].isna())
-    joined_to_nm = film_nm.isin(set(zip((film for film, _ in to_nm), to_nm.values()))) & from_imdb
-    rows.loc[new_qid.notna(), "qid"] = new_qid.dropna()
-    rows.loc[new_qid.notna(), "nm"] = None           # a look-alike is not proof that this IMDb id is that person's
-    rows.loc[new_nm.notna(), "nm"] = new_nm.dropna()
-    rows["similar_name"] = new_qid.notna() | new_nm.notna() | joined_to_nm
+    film_key = pd.Series(list(zip(rows["movie_qid"], key)), index=rows.index)
+    joined = film_key.isin(new_qid.keys() | new_nm.keys() | {(film, "imdb:" + nm) for (film, _), nm in new_nm.items()})
+    rows["qid"] = film_key.map(new_qid).astype("object").fillna(rows["qid"])
+    rows["nm"] = film_key.map(new_nm).astype("object").fillna(rows["nm"])
+    rows.loc[film_key.isin(drop_nm), "nm"] = None
+    rows["similar_name"] = joined
     return rows
 
 
-def identify(rows: pd.DataFrame, nm_to_qid: dict[str, str], qid_to_nm: dict[str, str]) -> pd.DataFrame:
-    """Add ``person_id`` and ``credit_key`` to raw credit rows from all sources."""
+def duplicate_items(rows: pd.DataFrame) -> pd.DataFrame:
+    """Pairs of Wikidata people that one film credits under the same name from different sources.
+
+    Wikidata often holds two items for one person: the one a Wikipedia article
+    links to, and one created from IMDb. A film whose article links the first
+    while Wikidata or IMDb names the second shows both. A source that itself
+    lists the name under two items means two people, and gives no pair.
+    Returns one row per (film, item, other item).
+    """
+    known = rows[rows["qid"].notna() & (rows["name_key"] != "")].drop_duplicates(["movie_qid", "name_key", "qid", "source"])
+    several = known.groupby(["movie_qid", "name_key"])["qid"].transform("nunique") == 2
+    known = known[several.to_numpy()]
+    per_source = known.groupby(["movie_qid", "name_key", "source"])["qid"].transform("nunique")
+    two_people = known.assign(_many=per_source.to_numpy() > 1).groupby(["movie_qid", "name_key"])["_many"].transform("any")
+    known = known[~two_people.to_numpy()]
+    pairs = known.groupby(["movie_qid", "name_key"])["qid"].agg(lambda qids: tuple(sorted(set(qids)))).reset_index()
+    return pd.DataFrame({"movie_qid": pairs["movie_qid"], "first_qid": pairs["qid"].str[0],
+                         "second_qid": pairs["qid"].str[1]})
+
+
+def merge_duplicate_items(rows: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Give one id to a person a film credits under two Wikidata items; return (rows, alias table).
+
+    Where the two items meet in a fair share of the rarer one's films they are
+    one person everywhere: the rarer id becomes an alias of the other. Where
+    they meet only now and then (a link to a namesake's page), the film alone
+    is corrected, in favour of the item more of that film's sources give.
+    """
+    pairs = duplicate_items(rows)
+    films_of = rows.dropna(subset=["qid"]).groupby("qid")["movie_qid"].nunique()
+    together = pairs.groupby(["first_qid", "second_qid"]).size().reset_index(name="films_together")
+    alias: dict[str, str] = {}
+    records = []
+    for first, second, count in together.itertuples(index=False):
+        rarer, kept = sorted((first, second), key=lambda qid: (films_of[qid], -int(qid[1:])))
+        if count >= DUPLICATE_ITEM_SHARE * films_of[rarer] and rarer not in alias and kept not in alias:
+            alias[rarer] = kept
+            records.append({"alias_id": rarer, "person_id": kept, "films_together": count,
+                            "alias_films": int(films_of[rarer])})
+    for rarer, kept in list(alias.items()):               # an alias of an alias
+        alias[rarer] = alias.get(kept, kept)
+    rows = rows.copy()
+    sources_in_film = rows.dropna(subset=["qid"]).groupby(["movie_qid", "qid"])["source"].agg(set).to_dict()
+
+    def weight(film: str, qid: str) -> tuple:
+        # More sources first; a page link alone is the weakest evidence, since namesakes share page names.
+        sources = sources_in_film[(film, qid)]
+        return len(sources), sources != {"wikipedia"}, films_of[qid]
+
+    in_film = {}
+    for film, first, second in pairs.itertuples(index=False):
+        if first in alias or second in alias:
+            continue
+        dropped, kept = sorted((first, second), key=lambda qid: weight(film, qid))
+        in_film[(film, dropped)] = kept
+    local = pd.Series(list(zip(rows["movie_qid"], rows["qid"])), index=rows.index).map(in_film).astype("object")
+    rows["qid"] = local.fillna(rows["qid"].map(alias).astype("object")).fillna(rows["qid"])
+    return rows, pd.DataFrame(records, columns=["alias_id", "person_id", "films_together", "alias_films"])
+
+
+def learn_imdb_ids(rows: pd.DataFrame, labels: dict[str, str]) -> dict[str, str]:
+    """IMDb name ids that films show to be a Wikidata person, where Wikidata does not say so.
+
+    Inside a film an IMDb credit takes the id of a same-named credit. When
+    that happens in two films or more, nearly always with the same person, and
+    the person's Wikidata name fits the IMDb name, the id is theirs everywhere.
+    """
+    seen = rows[(rows["source"] == "imdb") & rows["qid"].notna() & rows["nm"].notna()]
+    counts = seen.groupby(["nm", "qid"])["movie_qid"].nunique().reset_index(name="films")
+    total = counts.groupby("nm")["films"].transform("sum")
+    best = counts[(counts["films"] >= 2) & (counts["films"] >= LEARNED_ID_SHARE * total)]
+    names = seen.drop_duplicates("nm").set_index("nm")["name"]
+    return {nm: qid for nm, qid in zip(best["nm"], best["qid"])
+            if qid in labels and nm in names.index and same_person_in_film(str(names[nm]), labels[qid])}
+
+
+def identify(rows: pd.DataFrame, nm_to_qid: dict[str, str], qid_to_nm: dict[str, str],
+             labels: dict[str, str] | None = None) -> pd.DataFrame:
+    """Add ``person_id`` and ``credit_key`` to raw credit rows from all sources.
+
+    ``labels`` are the Wikidata names of people, used to check an IMDb id
+    learned from films. The alias table is returned in ``attrs["aliases"]``.
+    """
     rows = rows.copy()
     rows["name_key"] = rows["name"].map(name_key)
     rows[["qid", "nm"]] = rows[["qid", "nm"]].astype("object")
     rows["qid"] = rows["qid"].fillna(rows["nm"].map(nm_to_qid))
+    rows, aliases = merge_duplicate_items(rows)
     rows = adopt_ids(rows, "qid")
+    learned = learn_imdb_ids(rows[rows["nm"].notna() & ~rows["nm"].isin(nm_to_qid)], labels or {})
+    rows["qid"] = rows["qid"].fillna(rows["nm"].map(learned))
     rows["nm"] = rows["nm"].fillna(rows["qid"].map(qid_to_nm))
     rows = adopt_ids(rows, "nm")
     rows = adopt_similar_names(rows)
     rows["person_id"] = rows["qid"].fillna("imdb:" + rows["nm"])
     fallback = rows["name_key"].where(rows["name_key"] != "", rows["name"].fillna(""))
     rows["credit_key"] = rows["person_id"].fillna("name:" + fallback)
+    rows.attrs["aliases"] = aliases
+    rows.attrs["learned_imdb_ids"] = len(learned)
     return rows
 
 
@@ -500,6 +689,10 @@ def _derivations(clean_dir: Path, seed_dir: Path, movie: pd.DataFrame, link_qid:
         target = info.get(row.target_qid)
         # "A remake of A, which was also remade as B": B comes from A, not from this article's film.
         source = stated_source.get((row.qid, row.sentence), row.qid)
+        # "... inspired A, which was remade as B": B comes from A, the film linked just before "which".
+        via = info.get(link_qid.get(row.via)) if isinstance(getattr(row, "via", None), str) else None
+        if via and via["is_film"]:
+            source = via["qid"]
         if target and target["is_film"] and row.target_qid not in (row.qid, source):
             edges.append((row.target_qid, source, row.relation, row.evidence, row.sentence))
     wikipedia_edges = pd.DataFrame(edges, columns=["derived_qid", "source_qid", "relation", "evidence", "sentence"])
@@ -606,7 +799,11 @@ def tables(run_id: str) -> dict:
     rows = pd.concat([frame.reindex(columns=CREDIT_COLUMNS) for frame in (wikipedia_rows, wikidata_rows, imdb_rows)],
                      ignore_index=True)
     rows = rows[rows["movie_qid"].isin(film_qids)]
-    rows = identify(rows, nm_to_qid, qid_to_nm)
+    labels_of = {**items.dropna(subset=["title_en"]).set_index("qid")["title_en"].to_dict(),
+                 **wikidata_people.dropna(subset=["name"]).set_index("qid")["name"].to_dict()}
+    rows = identify(rows, nm_to_qid, qid_to_nm, labels_of)
+    # Taken off the table: pandas would try to store them inside every file written from it.
+    aliases, learned_ids = rows.attrs.pop("aliases"), rows.attrs.pop("learned_imdb_ids")
 
     cast = merge_credits(rows[rows["role"] == "cast"], ["movie_qid", "credit_key"])
     cast["billing_order"] = cast["billing_order"].astype("Int64")
@@ -638,7 +835,8 @@ def tables(run_id: str) -> dict:
     dubbed = dubbed[dubbed["qid"].isin(film_qids)].rename(columns={"qid": "movie_qid"}).drop(columns="enwiki_title")
 
     outputs = {"movie": movie, "plot": plot, "person": person, "cast_credit": cast, "crew_credit": crew,
-               "company_credit": companies, "derivation_link": derivation, "dubbed_title": dubbed,
+               "company_credit": companies, "person_alias": aliases, "derivation_link": derivation,
+               "dubbed_title": dubbed,
                "foreign_film": foreign}
     for name, table in outputs.items():
         table.to_parquet(clean_dir / f"{name}.parquet", index=False)
@@ -665,6 +863,8 @@ def tables(run_id: str) -> dict:
         "people": len(person),
         "people_with_wikidata_id": int(person["wikidata_qid"].notna().sum()),
         "people_with_imdb_id_only": int(person["wikidata_qid"].isna().sum()),
+        "duplicate_wikidata_people_merged": len(aliases),
+        "imdb_ids_tied_to_a_person_by_their_films": learned_ids,
         "cast_credits": len(cast),
         "cast_credits_by_sources": source_counts(cast),
         "cast_credits_with_person_id": int(cast["person_id"].notna().sum()),
@@ -689,13 +889,13 @@ def tables(run_id: str) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the final clean tables.")
-    parser.add_argument("step", choices=["imdb", "labels", "tables"])
+    parser.add_argument("step", choices=["imdb", "labels", "tables", "audit"])
     parser.add_argument("--run", default=dt.date.today().isoformat())
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", args.run):
         parser.error("--run may contain only letters, digits, '-' and '_'")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    print(json.dumps({"imdb": imdb, "labels": labels, "tables": tables}[args.step](args.run), indent=2, ensure_ascii=False))
+    print(json.dumps({"imdb": imdb, "labels": labels, "tables": tables, "audit": audit.run}[args.step](args.run), indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

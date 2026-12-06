@@ -47,6 +47,7 @@ uv run sutradhar-parse linked-items --run 2026-12-05 # what each linked page is 
 uv run sutradhar-build imdb --run 2026-12-05         # keep the IMDb rows of dataset films
 uv run sutradhar-build labels --run 2026-12-05       # other-language labels for films and people with no English label
 uv run sutradhar-build tables --run 2026-12-05       # movie, plot, person, credits, derivation links, dubbed titles
+uv run sutradhar-build audit --run 2026-12-05        # key checks and agreement between sources, over every row
 ```
 
 Phase 2L also writes two files for checking the dataset by hand against Wikipedia:
