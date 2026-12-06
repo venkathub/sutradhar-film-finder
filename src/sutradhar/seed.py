@@ -39,6 +39,7 @@ PAIR_PATTERNS = {
     "types": f"?f wdt:{config.P_INSTANCE_OF} ?v .",
     # Wikidata stores many titles once under "mul" (all languages) with no "en" copy.
     "label": '?f rdfs:label ?v . BIND(LANG(?v) AS ?vLang) FILTER(?vLang IN ("en", "mul", "en-gb", "en-in"))',
+    "label_any": "?f rdfs:label ?v . BIND(LANG(?v) AS ?vLang)",          # for items with no English label
     "language": _LABELLED.format(prop=config.P_ORIGINAL_LANGUAGE),
     "country": _LABELLED.format(prop=config.P_COUNTRY_OF_ORIGIN),
     "imdb": f"?f wdt:{config.P_IMDB_ID} ?v .",
@@ -49,7 +50,18 @@ PAIR_PATTERNS = {
 }
 DETAIL_ATTRIBUTES = ["types", "label", "language", "country", "imdb", "year"]
 
+NOT_A_FILM_PAGE = re.compile(r"^Lists? of ")       # Wikidata types a few list pages as films
+
 Rows = list[dict[str, str]]
+
+
+def dataset_films(run_id: str) -> pd.DataFrame:
+    """Every film in the dataset: the Wikidata seed plus the films added from Wikipedia's lists."""
+    seed_dir = config.SEED_DIR / run_id
+    films = pd.concat([pd.read_parquet(seed_dir / "films_seed.parquet"),
+                       pd.read_parquet(seed_dir / "films_added_from_lists.parquet")]).drop_duplicates("qid")
+    is_list_page = films["enwiki_title"].fillna("").str.contains(NOT_A_FILM_PAGE)
+    return films[~is_list_page].reset_index(drop=True)
 
 
 # --------------------------------------------------------------------------

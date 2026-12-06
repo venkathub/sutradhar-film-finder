@@ -33,7 +33,7 @@ film from a vague plot description.
 | 1. Seed list | Local | Every Indian film on Wikidata with QID, year, language, IMDb ID, Wikipedia title; "based on" links; light foreign film records | De-duplicated seed table with coverage counts | Done |
 | 2. Raw ingestion | Local | Wikipedia article wikitext; Wikidata cast, crew, genre, runtime; IMDb TSV files. Stored untouched, resumable | Raw files on disk with revision IDs and a manifest per source | Done |
 | 2L. List reconciliation | Local | Crawl [Lists of Indian films](https://en.wikipedia.org/wiki/Lists_of_Indian_films) and every Indian sub-list it leads to (by language, year, decade, up to 3 links deep); take the film title from each table row or list item; resolve linked articles to Wikidata QIDs; add any film missing from the seed (`source = wikipedia_list`, with the lists that name it) and download its article and cast/crew. Rows with no article of their own (plain text, red links, links to another page) are kept as list-only records with title, list language and list year; the row's director and cast stay in the saved list wikitext for Phase 3 | Every film entry on those lists is either in the dataset with its article downloaded, or recorded as list-only; a reconciliation report gives counts per list | Done |
-| 3. Parse and normalise | Local | Extract Plot section, lead paragraph, infobox, Cast section (actor and role); strip wiki markup; resolve people to one ID; mine remake/dub statements from article text; filter IMDb files to seed films | Clean tables: movie, plot, person, cast_credit, crew_credit, derivation_link | Next |
+| 3. Parse and normalise | Local | Extract Plot section, lead paragraph, infobox, Cast section (actor and role); strip wiki markup; resolve people to one ID; mine remake/dub statements from article text; filter IMDb files to seed films | Clean tables: movie, plot, person, cast_credit, crew_credit, derivation_link, dubbed_title | Done |
 | 4. Quality and gold dataset | Local | Validation rules (plot length, year sanity, cast present); Wikipedia vs IMDb cast reconciliation; duplicate IMDb IDs; remake-chain checks (no cycles, source earlier than remake, one root); train/val/test split by film; dataset card with attribution | Parquet and JSONL release, quality report, known-gaps list | |
 | 5. Search index and task data | Local (CPU) | Plot embedding index for "plot to film"; training examples as question + retrieved records to answer; held-out eval set per skill | Versioned index, training set and eval set | |
 | 6. Fine-tune | Indian GPU cloud | Choose provider and base model; baseline (lookup + untuned model) first; LoRA fine-tune with checkpoints saved off the machine | Fine-tuned model compared against the baseline on the eval set | |
@@ -87,6 +87,73 @@ Article check for entries without a usable link (2026-12-06):
 - The remaining title-only rows have no English Wikipedia article under any of those names. Articles under a different spelling are not found by this method.
 - All 25,995 dataset films named on the lists have their article downloaded (`article_downloaded = yes` on 32,933 rows of the verification file).
 
+### Phase 3: parsing and merging (done, 2026-12-06)
+
+Completion check (2026-12-06), after the first build: every table was tested for unique keys, credits pointing at missing films or people, self-links, leftover wiki markup and missing titles. It found and fixed:
+
+- Two list pages ("List of Indian films of 2027", "List of Indonesian films of 2022") that Wikidata types as films; removed, so the dataset is 34,461 films. The Phase 2L files still count them.
+- 884 character names ending in a broken footnote template, and two lead texts holding a raw infobox; 4 character names still hold a stray bracket.
+- 1,641 films with no title; all now have one.
+- Wikidata "unknown value" cast entries stored as people; removed.
+- A credit joined to one of two IMDb people of the same name; no longer joined.
+- Dubbed versions gave 1 link; their titles are now a table of their own.
+
+Parsed tables, written to `data/clean/<run>/`:
+
+- **Articles** (`article.parquet`): 27,531 films have their own article and all were parsed. The 580 films whose Wikidata link leads to another page are skipped by comparing the page's Wikidata ID with the film's, so no wrong text is stored.
+- **Plot**: 19,029 films (69% of those with an article) have plot text, median 200 words; 2,638 of these are under 50 words. 1,195 more have a Plot heading that is empty or marked "no plot". Headings accepted: Plot, Synopsis, Premise, Plot summary, Story, Summary, Storyline.
+- **Cast** (`cast_wikipedia.parquet`): 380,670 rows over 27,152 films; 73% carry a character name and 71% link to the actor's page. Names in the infobox "starring" field that are absent from the Cast section are added without a character.
+- **Crew** (`crew_wikipedia.parquet`): from the infobox; 27,093 films have a director. Roles: director, producer, writer, screenplay, story, composer, cinematographer, editor, narrator, plus studio and distributor.
+- **Infobox facts**: release year for 27,178 films, runtime for 15,258, native-script title for only 202.
+- **Remake and source statements** (`derivation_wikipedia.parquet`): 18,252 candidate links over 7,564 films, from the lead, the infobox "based on" field and "Remakes" sections. 2,742 films state what they are a remake of; for 2,336 of them a linked source is already a film in the dataset. Up to three links are kept per statement because the first is often the author or language; choosing the right one needs the Wikidata type of each link (next step).
+- **Title-only films** (`title_only_film.parquet`, `title_only_credit.parquet`): the 22,615 rows collapse to 22,071 distinct films by title, language and year. Director read for 17,736 and cast for 17,383, from the other cells of the list row. Coverage is high for Hindi, Tamil, Telugu, Bengali, Odia (over 90%) and low for Gujarati, Punjabi, Meitei (under 50%), whose lists are not tables with those columns.
+- **Dubbed titles** (`dubbed_title_wikipedia.parquet`): 1,425 titles over 1,132 films, read from sentences such as "dubbed into Hindi as *Title*"; 1,403 carry the language. Only quoted or italic titles are read; a sentence that names another work before "dubbed", or is about a voice artist, is skipped; text after a remake mention is not read.
+- The wikitext cleaner is written in this project (`wikitext.py`), not a library. It resolves templates from the inside out and keeps the text of about 40 known templates; any other template is dropped.
+
+Linked pages:
+
+- 32,741 distinct page titles are linked from cast, crew and remake statements; 27,695 exist and resolve to 23,627 Wikidata items. Wikidata types them as 15,607 people, 5,085 films and 746 other creative works (novels, plays, series); 141 have no type.
+
+IMDb (`imdb_*.parquet`, personal use only, never redistributed):
+
+- 29,624 of the 29,718 distinct IMDb IDs on dataset films are in IMDb's files; 23,423 have a rating. 494 are not typed `movie` there (314 shorts, the rest television or video). 439,983 principal rows and 94,468 people belong to those films.
+
+Final tables (`sutradhar-build tables`; columns in [schema.md](schema.md)):
+
+- **movie**: 34,461 films; 25,993 are on a source list (`on_source_list`), 27,531 have their article, 19,029 a plot. Every film has a `title`: 32,820 from the Wikidata English label, 2 from the article name, 118 from IMDb, 1,521 from a Wikidata label in another language (almost all in the native script, not transliterated). Year known for 33,981 (29,047 from Wikidata, 4,451 from the infobox, 47 from the article's category, 436 from IMDb); language for 33,341; runtime for 23,595 (15,258 infobox, 8,243 IMDb, 94 Wikidata); a genre for 26,371.
+- **cast_credit**: 448,684 rows over 32,403 films; 81% carry a person ID. By source: Wikipedia only 174,267; Wikipedia and IMDb 121,628; all three 58,705; IMDb only 58,795; Wikipedia and Wikidata 21,623; Wikidata only 7,018; Wikidata and IMDb 6,648.
+- **crew_credit**: 253,714 rows; 31,981 films have a director (27,782 one, 3,571 two). 83% carry a person ID.
+- **person**: 94,535 identified people: 19,426 with a Wikidata ID, 75,109 known only by an IMDb name ID.
+- **company_credit**: 37,546 studio and distributor rows.
+- **derivation_link**: 5,191 links (3,103 remake, 1,785 based on, 302 adaptation, 1 dub). 4,204 have a film as source; 3,216 join two dataset films; 3,807 dataset films have a film source. Of the 2,742 films whose article names a remake source, 2,675 resolved to a film. 141 links come from Wikidata alone and 365 are stated by both.
+- **dubbed_title**: 1,425 titles over 1,132 films (see above). A sample of 40 was read: all 40 were titles of the right film; in 2 the language was one of several named.
+- **foreign_film**: 1,124 light records (list films plus remake sources and foreign remakes); 12 have no country on Wikidata.
+
+How credits are merged:
+
+- A credit gets a person ID from the Wikidata item its name links to (only if Wikidata types that page as a person), else from the item holding its IMDb name ID, else from an IMDb name ID alone. The same name from two sources inside one film is one credit. Names are never matched across films.
+- Wikipedia and IMDb often spell a name differently. Inside one film, an IMDb credit left unmatched is joined to a credit with the same words in another order or a spelling at least 88% alike, when exactly one candidate fits. 4,242 cast and 8,450 crew rows were joined this way and carry `similar_name = true`. A sample of 40 was read and all looked like the same person; this is a sample, not a full check. The rule is `same_person_in_film()` in `build.py`. One name under two IMDb IDs in a film is joined to neither.
+- Character name is taken from Wikipedia first, then Wikidata, then IMDb.
+
+How remake links are read:
+
+- After "remake of", the first linked page that Wikidata types as a film is the source; after "based on" or "adaptation of", the first that is a creative work. 2,575 statements had no such link (mostly "based on" a person's life, an event or an unlinked book) and give no link.
+- In "a remake of A, which was also remade as B", B is recorded as coming from A.
+- 127 links have a source dated after the derived film (`year_conflict`). Samples show two causes: a sentence about a sequel or a later film read as a source, and wrong years on Wikidata. They are kept and flagged for Phase 4.
+
+Limits:
+
+- 19% of cast rows have a name only (no link on Wikipedia and no IMDb match in that film).
+- Spelling variants further apart than the rule allows stay as two credits, so a film can list one person twice (IMDb-only cast rows: 58,795).
+- A person with a Wikidata item but no IMDb ID there, credited on IMDb under an ID, appears as two people across films unless a film joins them by name.
+- IMDb rows attach to every dataset film that shares the IMDb ID (22 IDs are shared by two Wikidata records).
+- Title-only films (22,071) stay in `title_only_film` and `title_only_credit`, apart from `movie`.
+- One film can hold the same name under two different IDs (796 cast names, for example two IMDb IDs for one name, or a Wikipedia link and a Wikidata cast entry pointing at different people). They stay as two credits for Phase 4.
+- 37 credits have an ID but no name (people with no label on Wikidata in any language, or absent from IMDb's name file).
+- 35 pairs of films each name the other as their source; most are a "was remade as" sentence read from both articles. For Phase 4's cycle check.
+- Dubbed titles written without quotes or italics are not read, and Hindi dubs released only on television or YouTube are often not in the article at all.
+- Checked by counts, unit tests (52) and reading samples, not row by row. Known weak spots from parsing remain: de-duplication of title-only films is by exact title, so spelling variants of one film stay separate; a film on a decade list with no year and on a year list counts twice.
+
 ## Risks
 
 - Plot coverage is uneven: older and smaller-language films often have a short
@@ -100,9 +167,9 @@ Article check for entries without a usable link (2026-12-06):
 
 ## Open items
 
-- Source-of-truth consequences, to apply when Phase 2L resumes: (1) add an `on_source_list` flag to every film; (2) the 8,468 Wikidata-seed films that are on no list are kept but flagged `on_source_list = false`, so the gold dataset can include or exclude them; (3) a film linked from a list row counts as Indian because the list says so, which replaces the country guess in `is_indian_list_film()` for row entries (films only mentioned in notes or prose still need the country check).
+- `on_source_list` is now a column of `movie`; the 8,468 Wikidata-seed films on no list have it false, so the gold dataset can include or exclude them. Still open: a film linked from a list row counts as Indian because the list says so, which replaces the country guess in `is_indian_list_film()` for row entries (films only mentioned in notes or prose still need the country check).
 
-- Phase 3 must parse director and cast for the 22,615 title-only rows from the saved list wikitext, and de-duplicate them (the same film can appear on a year list and a decade list).
+- Phase 4: decide whether title-only films join `movie`; drop or keep `similar_name` joins and `year_conflict` links; set a minimum plot length.
 - `is_indian_list_film()` in `src/sutradhar/lists.py` treats a listed film with no country on Wikidata as Indian; review alongside `is_indian_film()`.
 
 - `is_indian_film()` inclusion rule: co-productions and film kinds (owner: you).

@@ -43,6 +43,12 @@ def run_query(name: str, query: str, cache_dir: Path) -> list[dict[str, str]]:
     return [_flatten(binding) for binding in payload["results"]["bindings"]]
 
 
+def read_cached(cache_file: Path) -> list[dict[str, str]]:
+    """Rows of a result already saved by ``run_query``."""
+    payload = json.loads(cache_file.read_text(encoding="utf-8"))
+    return [_flatten(binding) for binding in payload["results"]["bindings"]]
+
+
 def _flatten(binding: dict) -> dict[str, str]:
     row = {}
     for variable, cell in binding.items():

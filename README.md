@@ -12,7 +12,7 @@ assistant that can also find a film's original. Personal learning project.
 | 1. Seed list | done | `data/seed/<run>/` |
 | 2. Raw ingestion (Wikipedia, Wikidata cast/crew, IMDb) | done | `data/raw/` |
 | 2L. Reconcile with Wikipedia's lists of Indian films | done | `data/seed/<run>/list_*`, `films_added_from_lists.parquet` |
-| 3. Parse and normalise | next | `data/clean/` |
+| 3. Parse and normalise | in progress | `data/clean/<run>/` |
 | 4. Quality checks and gold dataset | | `data/gold/` |
 | 5. Search index and training data | | |
 | 6. Fine-tune (Indian GPU cloud, chosen in this phase) | | |
@@ -38,6 +38,15 @@ uv run sutradhar-lists all --run 2026-12-05
 uv run sutradhar-ingest wikipedia --run 2026-12-05   # then fetch the added films' articles
 uv run sutradhar-ingest credits --run 2026-12-05     # and their cast and crew
 uv run sutradhar-lists resolve --run 2026-12-05      # again, to record which articles are saved
+
+# Phase 3: parse and merge what was downloaded (network only for "links" and "linked-items")
+uv run sutradhar-parse articles --run 2026-12-05     # lead, plot, infobox, cast, crew, remake statements, dubbed titles
+uv run sutradhar-parse title-only --run 2026-12-05   # director and cast for films that are only a list row
+uv run sutradhar-parse links --run 2026-12-05        # Wikidata ids of linked people and works (about 1 hour)
+uv run sutradhar-parse linked-items --run 2026-12-05 # what each linked page is on Wikidata (about 1 hour)
+uv run sutradhar-build imdb --run 2026-12-05         # keep the IMDb rows of dataset films
+uv run sutradhar-build labels --run 2026-12-05       # other-language labels for films and people with no English label
+uv run sutradhar-build tables --run 2026-12-05       # movie, plot, person, credits, derivation links, dubbed titles
 ```
 
 Phase 2L also writes two files for checking the dataset by hand against Wikipedia:
