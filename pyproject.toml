@@ -13,6 +13,7 @@ dependencies = [
 [project.scripts]
 sutradhar-seed = "sutradhar.seed:main"
 sutradhar-ingest = "sutradhar.ingest:main"
+sutradhar-lists = "sutradhar.lists:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]

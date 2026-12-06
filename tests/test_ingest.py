@@ -33,3 +33,12 @@ def test_credit_queries_use_the_expected_properties():
     assert "wdt:P57 ?v" in credits.entity_query("SCOPE", "P57")
     roles = credits.cast_role_query("SCOPE")
     assert "pq:P453" in roles and "pq:P4633" in roles
+
+
+def test_ledger_keeps_earlier_groups_fixed(tmp_path):
+    from sutradhar import ledger
+    file = tmp_path / "ledger.json"
+    assert ledger.groups(file, ["Q1", "Q2"]) == [["Q1", "Q2"]]
+    assert ledger.groups(file, ["Q1", "Q2"]) == [["Q1", "Q2"]]
+    assert ledger.groups(file, ["Q0", "Q1", "Q2", "Q3"]) == [["Q1", "Q2"], ["Q0", "Q3"]]
+    assert ledger.prefix("list", 0) == "list" and ledger.prefix("list", 1) == "listg1"

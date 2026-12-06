@@ -93,12 +93,13 @@ def build_query(scope: str, attribute: str) -> str:
     return f"SELECT DISTINCT ?f ?v ?vLabel ?vLang WHERE {{ {scope} {PAIR_PATTERNS[attribute]} }}"
 
 
-def fetch_for_items(qids: list[str], attributes: list[str], prefix: str, cache_dir: Path) -> dict[str, Rows]:
+def fetch_for_items(qids: list[str], attributes: list[str], prefix: str, cache_dir: Path,
+                    batch_size: int = VALUES_BATCH_SIZE) -> dict[str, Rows]:
     """Fetch attributes for an explicit list of items, in VALUES batches."""
     results: dict[str, Rows] = {attribute: [] for attribute in attributes}
-    for start in range(0, len(qids), VALUES_BATCH_SIZE):
-        scope = values_clause("f", qids[start:start + VALUES_BATCH_SIZE])
-        batch_number = start // VALUES_BATCH_SIZE
+    for start in range(0, len(qids), batch_size):
+        scope = values_clause("f", qids[start:start + batch_size])
+        batch_number = start // batch_size
         for attribute in attributes:
             name = f"{prefix}_{attribute}_{batch_number:03d}"
             results[attribute] += run_query(name, build_query(scope, attribute), cache_dir)

@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from sutradhar import config
+from sutradhar import config, ledger
 from sutradhar.http import FetchError, post_json
 
 log = logging.getLogger(__name__)
@@ -98,10 +98,16 @@ def merge_pages(responses: list[dict]) -> list[dict]:
     return list(merged.values())
 
 
+def downloaded_qids(out_dir: Path) -> set[str]:
+    """Wikidata ids of the pages whose text is saved under ``out_dir``."""
+    return {page["qid"] for batch_file in sorted(out_dir.glob("*batch*_[0-9]*.json.gz"))
+            for page in iter_pages(batch_file) if page["wikitext"] is not None and page["qid"]}
+
+
 def summarise(out_dir: Path, seed_qids: set[str], titles_requested: int) -> dict:
     with_text = missing = no_qid = 0
     returned_qids: set[str] = set()
-    for batch_file in sorted(out_dir.glob("batch_*.json.gz")):
+    for batch_file in sorted(out_dir.glob("*batch*_[0-9]*.json.gz")):
         for page in iter_pages(batch_file):
             if page["missing"]:
                 missing += 1
@@ -121,16 +127,15 @@ def summarise(out_dir: Path, seed_qids: set[str], titles_requested: int) -> dict
     }
 
 
-def ingest(run_id: str) -> dict:
-    films = pd.read_parquet(config.SEED_DIR / run_id / "films_seed.parquet")
-    with_article = films[films["enwiki_title"].notna()]
-    titles = sorted(set(with_article["enwiki_title"]))
-    out_dir = config.RAW_WIKIPEDIA_DIR / run_id
-    out_dir.mkdir(parents=True, exist_ok=True)
+def download_articles(titles: list[str], out_dir: Path, prefix: str) -> None:
+    """Fetch ``titles`` in batches into ``<prefix>_NNNNN.json.gz``, skipping existing files.
 
+    Batch files are numbered by position, so a given prefix must always be
+    called with the same title list; new titles go under a new prefix.
+    """
     batches = list(batched(titles, TITLES_PER_REQUEST))
     for number, batch_titles in enumerate(batches):
-        batch_file = out_dir / f"batch_{number:05d}.json.gz"
+        batch_file = out_dir / f"{prefix}_{number:05d}.json.gz"
         if batch_file.exists():
             continue
         responses = fetch_batch(batch_titles, name=batch_file.stem)
@@ -139,9 +144,29 @@ def ingest(run_id: str) -> dict:
             json.dump({"titles": batch_titles, "responses": responses}, handle)
         tmp_file.replace(batch_file)
         if number % 25 == 0:
-            log.info("wikipedia: batch %d of %d", number + 1, len(batches))
+            log.info("wikipedia: %s %d of %d", prefix, number + 1, len(batches))
         time.sleep(POLITE_PAUSE_SECONDS)
 
-    report = summarise(out_dir, set(with_article["qid"]), len(titles))
+
+def ingest(run_id: str) -> dict:
+    """Download articles for seed films, then for films added from the lists."""
+    seed_dir = config.SEED_DIR / run_id
+    out_dir = config.RAW_WIKIPEDIA_DIR / run_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    films = pd.read_parquet(seed_dir / "films_seed.parquet")
+    with_article = films[films["enwiki_title"].notna()]
+    download_articles(sorted(set(with_article["enwiki_title"])), out_dir, "batch")
+
+    added_file = seed_dir / "films_added_from_lists.parquet"
+    if added_file.exists():
+        added = pd.read_parquet(added_file)
+        added = added[added["enwiki_title"].notna()]
+        titles = sorted(set(added["enwiki_title"]))
+        for number, group in enumerate(ledger.groups(out_dir / "added_batch_ledger.json", titles)):
+            download_articles(group, out_dir, ledger.prefix("added_batch", number))
+        with_article = pd.concat([with_article, added])
+
+    report = summarise(out_dir, set(with_article["qid"]), with_article["enwiki_title"].nunique())
     (out_dir / "manifest.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

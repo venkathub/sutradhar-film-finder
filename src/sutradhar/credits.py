@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 import logging
 
-from sutradhar import config
+import pandas as pd
+
+from sutradhar import config, ledger
 from sutradhar.seed import indian_scope
-from sutradhar.wikidata import run_query
+from sutradhar.wikidata import run_query, values_clause
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +32,7 @@ ENTITY_PROPERTIES = {
 P_DURATION = "P2047"
 P_CHARACTER_ROLE = "P453"         # qualifier: the character, as a Wikidata item
 P_CHARACTER_NAME = "P4633"        # qualifier: the character's name, as text
+ADDED_BATCH_SIZE = 300
 LABEL_LANGUAGES = '"en", "mul"'   # many labels exist only under the "mul" default
 
 
@@ -59,16 +62,39 @@ def duration_query(scope: str) -> str:
     return f"SELECT DISTINCT ?f ?v WHERE {{ {scope} ?f wdt:{P_DURATION} ?v . }}"
 
 
-def ingest(run_id: str) -> dict:
-    cache_dir = config.RAW_WIKIDATA_DIR / run_id
-    scope = indian_scope()
-    queries = {f"credit_{name}": entity_query(scope, prop) for name, prop in ENTITY_PROPERTIES.items()}
-    queries["credit_cast_roles"] = cast_role_query(scope)
-    queries["credit_duration"] = duration_query(scope)
+def build_queries(scope: str, prefix: str) -> dict[str, str]:
+    queries = {f"{prefix}_{name}": entity_query(scope, prop) for name, prop in ENTITY_PROPERTIES.items()}
+    queries[f"{prefix}_cast_roles"] = cast_role_query(scope)
+    queries[f"{prefix}_duration"] = duration_query(scope)
+    return queries
 
-    report = {}
+
+def ingest(run_id: str) -> dict:
+    """Fetch credits for all Indian-origin items, then for films added from the lists.
+
+    Added films have no Indian country on Wikidata, so the country-based scope
+    misses them; they are fetched by explicit id in batches.
+    """
+    cache_dir = config.RAW_WIKIDATA_DIR / run_id
+    queries = build_queries(indian_scope(), "credit")
+
+    added_file = config.SEED_DIR / run_id / "films_added_from_lists.parquet"
+    if added_file.exists():
+        added_qids = list(pd.read_parquet(added_file)["qid"])
+        # The ledger keeps earlier batches fixed when a later run adds more films.
+        for group_number, group in enumerate(ledger.groups(cache_dir / "added_credit_ledger.json", added_qids)):
+            for number, start in enumerate(range(0, len(group), ADDED_BATCH_SIZE)):
+                scope = values_clause("f", group[start:start + ADDED_BATCH_SIZE])
+                queries.update(build_queries(scope, f"{ledger.prefix('added', group_number)}{number:03d}_credit"))
+
+    report: dict[str, dict[str, int]] = {}
+    films: dict[str, set[str]] = {}
     for name, query in queries.items():
         rows = run_query(name, query, cache_dir)
-        report[name] = {"rows": len(rows), "films": len({row["f"] for row in rows})}
+        kind = name.split("_", 1)[1] if name.startswith("added") else name
+        report.setdefault(kind, {"rows": 0})["rows"] += len(rows)
+        films.setdefault(kind, set()).update(row["f"] for row in rows)
+    for kind in report:
+        report[kind]["films"] = len(films[kind])
     (cache_dir / "credits_manifest.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

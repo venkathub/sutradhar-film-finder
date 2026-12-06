@@ -7,6 +7,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 RAW_WIKIDATA_DIR = DATA_DIR / "raw" / "wikidata"
 RAW_WIKIPEDIA_DIR = DATA_DIR / "raw" / "wikipedia"
 RAW_IMDB_DIR = DATA_DIR / "raw" / "imdb"
+RAW_WIKIPEDIA_LISTS_DIR = DATA_DIR / "raw" / "wikipedia_lists"
 SEED_DIR = DATA_DIR / "seed"
 
 WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
