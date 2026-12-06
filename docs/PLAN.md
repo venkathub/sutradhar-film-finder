@@ -125,7 +125,7 @@ Final tables (`sutradhar-build tables`; columns in [schema.md](schema.md)):
 - **crew_credit**: 246,692 rows; 31,981 films have a director (29,199 one, 2,296 two). 85% carry a person ID.
 - **person**: 93,152 identified people: 19,105 with a Wikidata ID, 74,047 known only by an IMDb name ID. `person_alias` lists 303 Wikidata items found to be a second item for a person already present.
 - **company_credit**: 37,546 studio and distributor rows.
-- **derivation_link**: 5,173 links (3,085 remake, 1,786 based on, 301 adaptation, 1 dub). 4,186 have a film as source; 3,198 join two dataset films; 3,807 dataset films have a film source. Of the 2,742 films whose article names a remake source, 2,675 resolved to a film. 141 links come from Wikidata alone and 365 are stated by both.
+- **derivation_link**: 5,058 links (3,047 remake, 1,714 based on, 296 adaptation, 1 dub). 4,077 have a film as source; 3,136 join two dataset films; 3,811 dataset films have a film source. 143 links come from Wikidata alone and 363 are stated by both. A statement is read as being about the film named just before it when the sentence says so ("a sequel titled A, a remake of B"; "A, which was remade as B"), a source is not taken from a "which" clause that follows it, a film named after "after" or "like" is a comparison and not a remake, and a remake of a source with no page is dropped instead of being given to the article's film. These rules came from checking the Drishyam films and removed 218 links and added 103; of 56 removed links that were read, 55 were wrong or named the source's own source, and 1 was correct (Patala Bhairavi from Kasi Majilee Kathalu, replaced by the second source in the same sentence). Of 22 added links read, 19 were right; the 3 wrong ones come from "remade in Tamil as A, in Bengali as B" after a "which" (B is given to the film before "which") and from "the Kannada remake of X, Y".
 - **dubbed_title**: 1,425 titles over 1,132 films (see above). A sample of 40 was read: all 40 were titles of the right film; in 2 the language was one of several named.
 - **foreign_film**: 1,124 light records (list films plus remake sources and foreign remakes); 12 have no country on Wikidata.
 
@@ -143,7 +143,7 @@ How remake links are read:
 - After "remake of", the first linked page that Wikidata types as a film is the source; after "based on" or "adaptation of", the first that is a creative work. 2,575 statements had no such link (mostly "based on" a person's life, an event or an unlinked book) and give no link.
 - In "a remake of A, which was also remade as B", B is recorded as coming from A.
 - In "inspired A, which was remade as B", B is likewise recorded as coming from A.
-- 123 links have a source dated after the derived film (`year_conflict`). Samples show two causes: a sentence about a sequel or a later film read as a source, and wrong years on Wikidata. They are kept and flagged for Phase 4.
+- 92 links have a source dated after the derived film (`year_conflict`). Samples show two causes: a sentence about a sequel or a later film read as a source, and wrong years on Wikidata. They are kept and flagged for Phase 4.
 
 Limits:
 
@@ -154,7 +154,7 @@ Limits:
 - Title-only films (22,071) stay in `title_only_film` and `title_only_credit`, apart from `movie`.
 - One film can hold the same name under two different IDs (383 cast names): one source lists two people of that name, or the name stands under two IMDb IDs. They stay as two credits.
 - 37 credits have an ID but no name (people with no label on Wikidata in any language, or absent from IMDb's name file).
-- 35 pairs of films each name the other as their source; most are a "was remade as" sentence read from both articles. For Phase 4's cycle check.
+- 34 pairs of films each name the other as their source; most are a "was remade as" sentence read from both articles. For Phase 4's cycle check.
 - Dubbed titles written without quotes or italics are not read, and Hindi dubs released only on television or YouTube are often not in the article at all.
 - Checked by counts over every row, unit tests (62) and reading samples (below), not row by row. Known weak spots from parsing remain: de-duplication of title-only films is by exact title, so spelling variants of one film stay separate; a film on a decade list with no year and on a year list counts twice.
 
@@ -173,7 +173,7 @@ Agreement between sources (all rows where both sources speak):
 | Director, Wikipedia vs IMDb: at least one shared credit | 25,160 | 96.3% (was 90.8% before this check) |
 | Director, Wikipedia vs Wikidata | 19,538 | 97.3% |
 | IMDb's first three billed actors found on a Wikipedia cast credit | 75,049 | 89.2% (was 87.6%) |
-| Remake source not later than the remake | 2,772 | 96.5% |
+| Remake source not later than the remake | 2,731 | 97.4% |
 
 What the disagreement is, from reading samples:
 

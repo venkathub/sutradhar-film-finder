@@ -96,6 +96,10 @@ LOOK_BACK = 60          # letters before "dubbed" that may hold the language ("T
 
 
 RELATIVE_CLAUSE = re.compile(r"\b(?:which|that)\b[^.;]*$", re.IGNORECASE)
+APPOSITION = re.compile(r"['\"\s]*(?:\(\d{4}\))?\s*,\s*(?:(?:an?|the|itself|also)\s+)*")
+COMPARISON = re.compile(r"\b(?:after|following|like|unlike|than|besides|similar to)\b", re.IGNORECASE)
+# "a remake of Kanamachhi, of which some scenes were used in [[another film]]": the source is named before this.
+CLAUSE_ABOUT_THE_SOURCE = re.compile(r",?\s+(?:(?:of|in|from|for|to)\s+)?(?:which|whose)\b", re.IGNORECASE)
 MAX_GAP_TO_RELATIVE_CLAUSE = 60
 
 
@@ -124,7 +128,7 @@ class Derivation(NamedTuple):
     position: int           # 1 for the first link after the statement; later links are less likely the work meant
     evidence: str           # wikipedia:lead | wikipedia:infobox | wikipedia:section
     sentence: str
-    via: str | None = None  # "inspired X, which was remade as Y": Y derives from X, the page linked just before
+    via: str | None = None  # the page linked just before the statement, when the statement is about that page
 
 
 # --------------------------------------------------------------------------
@@ -263,22 +267,29 @@ def find_derivations(wikitext: str, evidence: str) -> list[Derivation]:
     found, seen = [], set()
     for sentence in SENTENCE_END.split(text):
         for pattern, relation, forward in DERIVATION_PATTERNS:
-            match = pattern.search(sentence)
-            if not match:
-                continue
-            targets = [target for target in wt.link_targets(sentence[match.end():]) if not NOT_A_SOURCE.search(target)]
-            via = None
-            if not forward:
+            matches = list(pattern.finditer(sentence))
+            for number, match in enumerate(matches):
+                # Each statement owns the text up to the next statement of its kind in the sentence.
+                end = matches[number + 1].start() if number + 1 < len(matches) else len(sentence)
+                after = sentence[match.end():end]
+                aside = (CLAUSE_ABOUT_THE_SOURCE if forward else COMPARISON).search(after)
+                if aside:
+                    after = after[:aside.start()]          # "... remade in Indonesian after [[Drishyam]]": not a remake
+                targets = [target for target in wt.link_targets(after) if not NOT_A_SOURCE.search(target)]
+                # A statement can be about the work named just before it rather than the article's film:
+                # "inspired [[A]], which was remade as [[B]]", "a sequel titled [[A]], a remake of [[B]]".
+                via = None
                 before = list(wt.FIRST_LINK.finditer(sentence[:match.start()]))
                 gap = sentence[before[-1].end():match.start()] if before else ""
-                if before and len(gap) <= MAX_GAP_TO_RELATIVE_CLAUSE and RELATIVE_CLAUSE.search(gap):
+                if before and len(gap) <= MAX_GAP_TO_RELATIVE_CLAUSE and (
+                        RELATIVE_CLAUSE.search(gap) or (forward and APPOSITION.fullmatch(gap))):
                     via = (wt.link_targets(before[-1].group(0)) or [None])[0]
-            # A source is one work, but the first link is often its author or language, so keep a few.
-            for position, target in enumerate(targets if not forward else targets[:3], 1):
-                if (relation, forward, target) not in seen:
-                    seen.add((relation, forward, target))
-                    found.append(Derivation(relation, forward, target, position, evidence,
-                                            wt.plain_text(sentence)[:400], via))
+                # A source is one work, but the first link is often its author or language, so keep a few.
+                for position, target in enumerate(targets if not forward else targets[:3], 1):
+                    if (relation, forward, target) not in seen:
+                        seen.add((relation, forward, target))
+                        found.append(Derivation(relation, forward, target, position, evidence,
+                                                wt.plain_text(sentence)[:400], via))
     return found
 
 

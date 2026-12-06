@@ -186,3 +186,24 @@ def test_remade_after_a_relative_clause_names_the_film_before_it():
             "as [[Bombat Hendthi]]. It was remade in Hindi as [[Paying Guests]].")
     found = {d.target: d.via for d in parse.find_derivations(text, "wikipedia:lead") if not d.forward}
     assert found == {"Bombat Hendthi": "Chitram Bhalare Vichitram", "Paying Guests": None}
+
+
+def test_a_statement_about_another_film_names_that_film():
+    found = parse.find_derivations("A sequel titled [[Drushyam 2]], a remake of [[Drishyam 2]], was released in 2021. "
+                                   "It is a remake of the Tamil film [[Vegam]] (2007) which itself was a remake of "
+                                   "[[Cellular (film)|Cellular]].", "wikipedia:lead")
+    assert [(d.target, d.via) for d in found if d.forward] == [
+        ("Drishyam 2", "Drushyam 2"), ("Vegam", None), ("Cellular (film)", "Vegam")]
+
+
+def test_a_film_named_in_a_comparison_is_not_a_remake():
+    text = ("It was reported to be remade in Indonesian, the second Indian movie remade in that language "
+            "after [[Drishyam]]. It was remade in Telugu as [[Degala Babji]].")
+    assert [d.target for d in parse.find_derivations(text, "wikipedia:lead")] == ["Degala Babji"]
+
+
+def test_a_source_is_not_taken_from_a_clause_about_the_source():
+    text = ("It is a remake of [[Gol Maal]], which itself is a remake of the Bengali film Kanamachhi, "
+            "of which some scenes were used in [[Ayalvasi Oru Daridravasi]].")
+    found = [(d.target, d.via) for d in parse.find_derivations(text, "wikipedia:lead")]
+    assert found == [("Gol Maal", None)]

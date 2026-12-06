@@ -673,26 +673,36 @@ def _derivations(clean_dir: Path, seed_dir: Path, movie: pd.DataFrame, link_qid:
 
     statements = pd.read_parquet(clean_dir / "derivation_wikipedia.parquet")
     statements["target_qid"] = statements["target"].map(link_qid)
-    edges, unresolved, stated_source = [], 0, {}
+    edges, unresolved, stated_source, source_unknown = [], 0, {}, set()
+    statements["via"] = statements["via"].fillna("") if "via" in statements else ""
     forward = statements[statements["forward"]].sort_values("position")
-    for (qid, relation, evidence, sentence), group in forward.groupby(["qid", "relation", "evidence", "sentence"],
-                                                                      sort=False):
-        candidates = [info[target] for target in group["target_qid"] if target in info and target != qid]
+    for (qid, relation, evidence, sentence, via), group in forward.groupby(
+            ["qid", "relation", "evidence", "sentence", "via"], sort=False):
+        # "A sequel titled A, a remake of B": A derives from B, not this article's film.
+        named = info.get(link_qid.get(via)) if via else None
+        about = named["qid"] if named and named["is_film"] else qid
+        candidates = [info[target] for target in group["target_qid"] if target in info and target not in (qid, about)]
         chosen = choose_source(candidates, relation)
         if chosen is None:
             unresolved += 1
+            if relation == "remake" and about == qid:
+                source_unknown.add((qid, sentence))
             continue
-        edges.append((qid, chosen["qid"], relation, evidence, sentence))
-        if relation == "remake":
+        edges.append((about, chosen["qid"], relation, evidence, sentence))
+        if relation == "remake" and about == qid:
             stated_source[(qid, sentence)] = chosen["qid"]
     for row in statements[~statements["forward"]].itertuples():
         target = info.get(row.target_qid)
         # "A remake of A, which was also remade as B": B comes from A, not from this article's film.
         source = stated_source.get((row.qid, row.sentence), row.qid)
         # "... inspired A, which was remade as B": B comes from A, the film linked just before "which".
-        via = info.get(link_qid.get(row.via)) if isinstance(getattr(row, "via", None), str) else None
+        via = info.get(link_qid.get(row.via)) if row.via else None
         if via and via["is_film"]:
             source = via["qid"]
+        elif row.via or (row.qid, row.sentence) in source_unknown:
+            # "A remake of the Bengali film Bodhu, which was also remade as B": B comes from a film with
+            # no page here, not from this article's film.
+            continue
         if target and target["is_film"] and row.target_qid not in (row.qid, source):
             edges.append((row.target_qid, source, row.relation, row.evidence, row.sentence))
     wikipedia_edges = pd.DataFrame(edges, columns=["derived_qid", "source_qid", "relation", "evidence", "sentence"])
@@ -728,7 +738,7 @@ def _derivations(clean_dir: Path, seed_dir: Path, movie: pd.DataFrame, link_qid:
     foreign_table = foreign_table[~foreign_table["qid"].isin(film_qids)].reset_index(drop=True)
 
     report = {
-        "wikipedia_statements_naming_a_source": int(forward.groupby(["qid", "relation", "evidence", "sentence"]).ngroups),
+        "wikipedia_statements_naming_a_source": int(forward.groupby(["qid", "relation", "evidence", "sentence", "via"]).ngroups),
         "of_which_no_link_was_a_possible_source": unresolved,
         "links": len(merged),
         "links_by_relation": merged["relation"].value_counts().to_dict(),
